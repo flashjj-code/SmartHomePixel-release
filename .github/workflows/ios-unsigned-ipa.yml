@@ -1,0 +1,117 @@
+name: iOS unsigned IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download official Godot 4.8 editor, templates, and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(tr -d '\r\n' < godot-version.txt)" == "Godot 4.8.stable" ]]
+          base="https://github.com/godotengine/godot/releases/download/4.8-stable"
+          curl -fL "$base/Godot_v4.8-stable_macos.arm64.zip" -o "$RUNNER_TEMP/godot.zip"
+          curl -fL "$base/Godot_v4.8-stable_export_templates.tpz" -o "$RUNNER_TEMP/templates.tpz"
+          curl -fL "$base/godot-4.8-stable.tar.xz" -o "$RUNNER_TEMP/godot-source.tar.xz"
+          mkdir -p "$RUNNER_TEMP/godot" "$RUNNER_TEMP/templates" "$RUNNER_TEMP/source"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          unzip -q "$RUNNER_TEMP/templates.tpz" -d "$RUNNER_TEMP/templates"
+          tar -xf "$RUNNER_TEMP/godot-source.tar.xz" -C "$RUNNER_TEMP/source"
+          source_dir="$(find "$RUNNER_TEMP/source" -maxdepth 3 -type d -name 'godot-4.8-stable' -print -quit)"
+          test -n "$source_dir"
+          test -f "$source_dir/platform/ios/godot_view_ios.h"
+          test -f "$RUNNER_TEMP/templates/templates/ios.zip"
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+          cp "$RUNNER_TEMP/templates/templates"/* "$HOME/Library/Application Support/Godot/export_templates/4.8.stable/"
+          godot_bin="$(find "$RUNNER_TEMP/godot" -type f -path '*/Contents/MacOS/*' -perm -111 -print -quit)"
+          test -n "$godot_bin"
+          chmod +x "$godot_bin"
+          "$godot_bin" --version
+          echo "GODOT_SOURCE=$source_dir" >> "$GITHUB_ENV"
+          echo "GODOT_BIN=$godot_bin" >> "$GITHUB_ENV"
+      - name: Generate Godot iOS headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v scons >/dev/null 2>&1; then
+            brew install scons
+          fi
+          scons --version
+          cd "$GODOT_SOURCE"
+          scons platform=ios target=template_release generate_bundle=yes -j2 \
+            core/object/gdvirtual.gen.h \
+            core/disabled_classes.gen.h \
+            core/extension/gdextension_interface.gen.h
+          test -f core/object/gdvirtual.gen.h
+          test -f core/disabled_classes.gen.h
+          test -f core/extension/gdextension_interface.gen.h
+      - name: Build SmartHomeNative.xcframework
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ios/plugins/SmartHomeNative/build_xcframework.sh "$GODOT_SOURCE" release
+          test -d app/ios/plugins/SmartHomeNative/SmartHomeNative.release.xcframework
+          find app/ios/plugins/SmartHomeNative/SmartHomeNative.release.xcframework -name '*.a' -type f
+      - name: Export Xcode project and build unsigned app
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --editor --path app --quit
+          export_root="$RUNNER_TEMP/export"
+          mkdir -p "$export_root"
+          "$GODOT_BIN" --headless --path app --export-release iOS "$export_root/SmartHomePixel.ipa" 2>&1 | tee "$RUNNER_TEMP/godot-export.log"
+          test -d "$export_root/SmartHomePixel.xcodeproj"
+          test -f "$export_root/SmartHomePixel-Info.plist"
+          test -d "$export_root/SmartHomePixel"
+          xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+          app="$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d -print -quit)"
+          test -n "$app"
+          echo "APP_PATH=$app" >> "$GITHUB_ENV"
+      - name: Package and verify unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$APP_PATH"
+          info="$app/Info.plist"
+          plutil -lint "$info"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.0"
+          test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
+          test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
+          plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
+          exe="$app/$(plutil -extract CFBundleExecutable raw "$info")"
+          test -x "$exe"
+          lipo -archs "$exe" | grep -qw arm64
+          test ! -d "$app/_CodeSignature"
+          if codesign -dv "$app" >/dev/null 2>&1; then
+            echo "unexpected code signature on app" >&2
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned.ipa"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry SmartHomePixel-unsigned.ipa Payload
+          unzip -tq SmartHomePixel-unsigned.ipa
+          ls -l SmartHomePixel-unsigned.ipa
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ runner.temp }}/godot-export.log
+            ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartHomePixel-unsigned-ipa
+          path: ${{ runner.temp }}/SmartHomePixel-unsigned.ipa
+          if-no-files-found: error

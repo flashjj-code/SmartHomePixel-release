@@ -1,0 +1,254 @@
+#import <Foundation/Foundation.h>
+#import "SmartHomeNative-Swift.h"
+
+#include "core/config/engine.h"
+#include "core/io/json.h"
+#include "core/object/class_db.h"
+#include "core/os/memory.h"
+
+static NSString *ns_string(const String &value) {
+	return [NSString stringWithUTF8String:value.utf8().get_data()] ?: @"";
+}
+
+static Variant godot_value(id value) {
+	NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nullptr];
+	if (!data) {
+		return Variant();
+	}
+	return JSON::parse_string(String::utf8((const char *)data.bytes, data.length));
+}
+
+static void on_main(dispatch_block_t call) {
+	if (NSThread.isMainThread) {
+		call();
+	} else {
+		dispatch_sync(dispatch_get_main_queue(), call);
+	}
+}
+
+class RoomPlanBridge : public Object {
+	GDCLASS(RoomPlanBridge, Object);
+	SHRoomPlanBridge *bridge = nil;
+
+	Dictionary unavailable(int code = 1001) {
+		Dictionary result;
+		result["code"] = code;
+		result["supported"] = false;
+		return result;
+	}
+
+protected:
+	static void _bind_methods() {
+		ClassDB::bind_method(D_METHOD("check_capability"), &RoomPlanBridge::check_capability);
+		ClassDB::bind_method(D_METHOD("start_room_scan", "home_id", "room_id", "share_ar_session"), &RoomPlanBridge::start_room_scan);
+		ClassDB::bind_method(D_METHOD("pause_and_abort_room"), &RoomPlanBridge::pause_and_abort_room);
+		ClassDB::bind_method(D_METHOD("finish_room_scan"), &RoomPlanBridge::finish_room_scan);
+		ClassDB::bind_method(D_METHOD("build_merged_structure", "room_ids"), &RoomPlanBridge::build_merged_structure);
+		ADD_SIGNAL(MethodInfo("scan_stage_changed", PropertyInfo(Variant::STRING, "room_id"),
+				PropertyInfo(Variant::INT, "stage_code"), PropertyInfo(Variant::INT, "wall_count"),
+				PropertyInfo(Variant::INT, "opening_count"), PropertyInfo(Variant::BOOL, "closed")));
+		ADD_SIGNAL(MethodInfo("scan_interrupted", PropertyInfo(Variant::STRING, "room_id"),
+				PropertyInfo(Variant::INT, "reason_code")));
+		ADD_SIGNAL(MethodInfo("room_exported", PropertyInfo(Variant::STRING, "room_id"),
+				PropertyInfo(Variant::STRING, "cm_json_path"), PropertyInfo(Variant::STRING, "video_mp4_path")));
+		ADD_SIGNAL(MethodInfo("merge_completed", PropertyInfo(Variant::STRING, "merged_json_path")));
+		ADD_SIGNAL(MethodInfo("merge_fallback_single_rooms", PropertyInfo(Variant::INT, "reason_code")));
+		ADD_SIGNAL(MethodInfo("capability_changed", PropertyInfo(Variant::INT, "code")));
+	}
+
+public:
+	RoomPlanBridge() {
+		if (@available(iOS 16.0, *)) {
+			on_main(^{
+				this->bridge = [SHRoomPlanBridge new];
+				this->bridge.event = ^(NSString *signal, NSArray *payload) {
+					String name = String::utf8(signal.UTF8String);
+					Array args = godot_value(payload);
+					if (name == "scan_stage_changed") {
+						this->emit_signal(name, args[0], (int)args[1], (int)args[2], (int)args[3], args[4]);
+					} else if (name == "scan_interrupted") {
+						this->emit_signal(name, args[0], (int)args[1]);
+					} else if (name == "room_exported") {
+						this->emit_signal(name, args[0], args[1], args[2]);
+					} else if (name == "merge_completed") {
+						this->emit_signal(name, args[0]);
+					} else {
+						this->emit_signal(name, (int)args[0]);
+					}
+				};
+			});
+		}
+	}
+
+	~RoomPlanBridge() {
+		if (@available(iOS 16.0, *)) {
+			on_main(^{
+				this->bridge.event = nil;
+				[this->bridge pauseAndAbortRoom];
+				this->bridge = nil;
+			});
+		}
+	}
+
+	Dictionary check_capability() {
+		if (@available(iOS 16.0, *)) {
+			__block NSDictionary *result;
+			on_main(^{ result = [this->bridge checkCapability]; });
+			return godot_value(result);
+		}
+		return unavailable();
+	}
+
+	int start_room_scan(const String &home_id, const String &room_id, bool share) {
+		if (@available(iOS 16.0, *)) {
+			__block NSInteger result;
+			on_main(^{ result = [this->bridge startRoomScan:ns_string(home_id) room:ns_string(room_id) share:share]; });
+			return result;
+		}
+		return 1001;
+	}
+
+	int pause_and_abort_room() {
+		if (@available(iOS 16.0, *)) {
+			__block NSInteger result;
+			on_main(^{ result = [this->bridge pauseAndAbortRoom]; });
+			return result;
+		}
+		return 1001;
+	}
+
+	Dictionary finish_room_scan() {
+		if (@available(iOS 16.0, *)) {
+			__block NSDictionary *result;
+			on_main(^{ result = [this->bridge finishRoomScan]; });
+			return godot_value(result);
+		}
+		return unavailable();
+	}
+
+	Dictionary build_merged_structure(const Array &room_ids) {
+		if (@available(iOS 16.0, *)) {
+			NSMutableArray<NSString *> *ids = [NSMutableArray array];
+			for (int i = 0; i < room_ids.size(); ++i) {
+				[ids addObject:ns_string(room_ids[i])];
+			}
+			__block NSDictionary *result;
+			on_main(^{ result = [this->bridge buildMergedStructure:ids]; });
+			return godot_value(result);
+		}
+		return unavailable(1004);
+	}
+};
+
+class KeychainBridge : public Object {
+	GDCLASS(KeychainBridge, Object);
+	SHKeychainBridge *bridge = [SHKeychainBridge new];
+
+protected:
+	static void _bind_methods() {
+		ClassDB::bind_method(D_METHOD("set_secret", "service", "account", "value_utf8"), &KeychainBridge::set_secret);
+		ClassDB::bind_method(D_METHOD("get_secret", "service", "account"), &KeychainBridge::get_secret);
+		ClassDB::bind_method(D_METHOD("delete_secret", "service", "account"), &KeychainBridge::delete_secret);
+	}
+
+public:
+	int set_secret(const String &service, const String &account, const String &value) {
+		return [bridge setSecret:ns_string(service) account:ns_string(account) value:ns_string(value)];
+	}
+
+	Dictionary get_secret(const String &service, const String &account) {
+		return godot_value([bridge getSecret:ns_string(service) account:ns_string(account)]);
+	}
+
+	int delete_secret(const String &service, const String &account) {
+		return [bridge deleteSecret:ns_string(service) account:ns_string(account)];
+	}
+};
+
+class BonjourBridge : public Object {
+	GDCLASS(BonjourBridge, Object);
+	SHBonjourBridge *bridge = nil;
+
+protected:
+	static void _bind_methods() {
+		ClassDB::bind_method(D_METHOD("start_browse", "service_type"), &BonjourBridge::start_browse);
+		ClassDB::bind_method(D_METHOD("stop_browse"), &BonjourBridge::stop_browse);
+		ClassDB::bind_method(D_METHOD("resolve_peer", "peer_id"), &BonjourBridge::resolve_peer);
+		ADD_SIGNAL(MethodInfo("peer_found", PropertyInfo(Variant::STRING, "peer_id"),
+				PropertyInfo(Variant::STRING, "name"), PropertyInfo(Variant::STRING, "host"),
+				PropertyInfo(Variant::INT, "port"), PropertyInfo(Variant::DICTIONARY, "txt_dict")));
+		ADD_SIGNAL(MethodInfo("peer_lost", PropertyInfo(Variant::STRING, "peer_id")));
+		ADD_SIGNAL(MethodInfo("local_net_denied", PropertyInfo(Variant::INT, "err_code")));
+		ADD_SIGNAL(MethodInfo("peer_resolve_failed", PropertyInfo(Variant::STRING, "peer_id"),
+				PropertyInfo(Variant::INT, "err_code")));
+	}
+
+public:
+	BonjourBridge() {
+		on_main(^{
+			this->bridge = [SHBonjourBridge new];
+			this->bridge.event = ^(NSString *signal, NSArray *payload) {
+				String name = String::utf8(signal.UTF8String);
+				Array args = godot_value(payload);
+				if (name == "peer_found") {
+					this->emit_signal(name, args[0], args[1], args[2], (int)args[3], args[4]);
+				} else if (name == "peer_resolve_failed") {
+					this->emit_signal(name, args[0], (int)args[1]);
+				} else if (name == "local_net_denied") {
+					this->emit_signal(name, (int)args[0]);
+				} else {
+					this->emit_signal(name, args[0]);
+				}
+			};
+		});
+	}
+
+	~BonjourBridge() {
+		on_main(^{
+			this->bridge.event = nil;
+			[this->bridge stopBrowse];
+			this->bridge = nil;
+		});
+	}
+
+	int start_browse(const String &type) {
+		__block NSInteger result;
+		on_main(^{ result = [this->bridge startBrowse:ns_string(type)]; });
+		return result;
+	}
+
+	void stop_browse() {
+		on_main(^{ [this->bridge stopBrowse]; });
+	}
+
+	int resolve_peer(const String &id) {
+		__block NSInteger result;
+		on_main(^{ result = [this->bridge resolvePeer:ns_string(id)]; });
+		return result;
+	}
+};
+
+static RoomPlanBridge *room_plan;
+static KeychainBridge *keychain;
+static BonjourBridge *bonjour;
+
+extern "C" void init_smart_home_native() {
+	ClassDB::register_class<RoomPlanBridge>();
+	ClassDB::register_class<KeychainBridge>();
+	ClassDB::register_class<BonjourBridge>();
+	room_plan = memnew(RoomPlanBridge);
+	keychain = memnew(KeychainBridge);
+	bonjour = memnew(BonjourBridge);
+	Engine::get_singleton()->add_singleton(Engine::Singleton("RoomPlanBridge", room_plan));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("KeychainBridge", keychain));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("BonjourBridge", bonjour));
+}
+
+extern "C" void deinit_smart_home_native() {
+	Engine::get_singleton()->remove_singleton("BonjourBridge");
+	Engine::get_singleton()->remove_singleton("KeychainBridge");
+	Engine::get_singleton()->remove_singleton("RoomPlanBridge");
+	memdelete(bonjour);
+	memdelete(keychain);
+	memdelete(room_plan);
+}

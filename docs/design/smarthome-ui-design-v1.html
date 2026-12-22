@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能家居像素风 · UI 定稿 v1（风格 A 暖木像素卡片）</title>
+<style>
+/* =====================================================================
+   设计令牌（Godot 4 主题 1:1 对照，表格见 UI-DESIGN-TOKENS.md）
+   白天值写在 :root，夜晚值写在 :root.night，组件只引用令牌。
+   ===================================================================== */
+:root{
+  /* ---- 颜色 · 白天 ---- */
+  --c-stage-bg:#161b27;          /* 底图外围留白 */
+  --c-surface:#f7efe0;           /* 卡片/按钮/浮条/菜单/弹窗底色：暖米白 */
+  --c-surface-sunken:#d9ccb6;    /* 分段底、步进按钮、开关轨道、悬停行 */
+  --c-ink:#3a281b;               /* 主文字 */
+  --c-ink-sub:#6b5240;           /* 次要文字、离线说明 */
+  --c-line:#5a3d27;              /* 描边：深胡桃 */
+  --c-accent:#a5621d;            /* 高亮：选中、开启、主按钮 */
+  --c-on-accent:#fff8ec;         /* 高亮上的文字 */
+  --c-knob:#fff8ec;              /* 开关滑块 */
+  --c-shadow-step:rgba(58,40,27,.45);  /* 像素硬投影 */
+  --c-shadow-soft:rgba(20,12,4,.28);   /* 柔和环境投影 */
+  --c-scrim:rgba(8,10,16,.45);   /* 弹窗遮罩 */
+  --c-focus:#4da3ff;             /* 键盘焦点环 */
+  --img-room:url(../art-sample/living-room-day.png);
+
+  /* ---- 字体与字号层级 ---- */
+  --font-ui:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --fs-caption:12px;   /* 徽章、卡片状态行 */
+  --fs-body-s:13px;    /* 浮条、分段按钮 */
+  --fs-body:14px;      /* 正文、菜单、返回、弹窗按钮 */
+  --fs-title:15px;     /* 卡片标题、亮度读数 */
+  --fs-dialog:16px;    /* 弹窗标题 */
+  --fs-icon:17px;      /* 右上角图标 */
+  --fs-stepper:18px;   /* 温度 −/+ */
+  --fs-readout:24px;   /* 温度大读数 */
+  --fw-regular:400; --fw-medium:600; --fw-bold:700;
+  --lh-body:1.4; --lh-para:1.55;
+
+  /* ---- 圆角 / 描边 / 投影 ---- */
+  --r-panel:6px;       /* 面板类：卡片、浮条、菜单、弹窗、按钮 */
+  --r-control:4px;     /* 控件类：分段、步进、开关、菜单行 */
+  --r-knob:2px;        /* 开关滑块 */
+  --bw:2px;            /* 描边宽度 */
+  --bw-hair:1px;       /* 菜单分隔线 */
+  --border:var(--bw) solid var(--c-line);
+  --sh-panel:0 3px 0 var(--c-shadow-step),0 10px 22px var(--c-shadow-soft);
+  --press-offset:2px;  /* 按下时下沉 */
+
+  /* ---- 间距 ---- */
+  --sp-1:2px; --sp-2:4px; --sp-3:6px; --sp-4:8px; --sp-5:10px;
+  --sp-6:12px; --sp-7:14px; --sp-8:16px; --sp-9:18px;
+  --safe-edge:var(--sp-6);       /* 悬浮控件距画面边缘 */
+
+  /* ---- 动效 ---- */
+  --dur-toast:3500ms;            /* 浮条停留 */
+  --dur-fade:250ms;              /* 浮条淡入淡出 */
+  --dur-switch:200ms;            /* 开关/分段切换 */
+  --toast-slide:-10px;           /* 浮条收起时上移 */
+  --opacity-disabled:.45;
+
+  /* ---- 层级 ---- */
+  --z-card:3; --z-back:3; --z-badge:4; --z-fab:4; --z-toast:5; --z-menu:6; --z-modal:8;
+
+  /* ---- 组件：右上角昼夜/更多 ---- */
+  --fab-size:38px; --fab-gap:var(--sp-4); --fab-inset:var(--safe-edge);
+  /* ---- 组件：左下角返回全屋 ---- */
+  --back-pad-y:var(--sp-4); --back-pad-x:var(--sp-7); --back-inset:var(--safe-edge);
+  /* ---- 组件：设备数值徽章 ---- */
+  --badge-pad-y:var(--sp-1); --badge-pad-x:var(--sp-4); --badge-lift:var(--sp-2);
+  /* ---- 组件：顶部居中浮条 ---- */
+  --toast-top:var(--safe-edge); --toast-top-narrow:60px;   /* 窄屏下移，避开右上按钮 */
+  --toast-pad-y:var(--sp-4); --toast-pad-x:var(--sp-7);
+  --toast-side-reserve:220px;    /* 宽屏两侧给按钮留位 */
+  --narrow-max:560px;            /* 画面宽度小于此值视为窄屏 */
+  /* ---- 组件：就近紧凑控制卡 ---- */
+  --card-w:244px; --card-pad:var(--sp-6);
+  --card-gap-below:var(--sp-5);  /* 卡片顶到设备底 */
+  --card-gap-above:34px;         /* 放不下时，卡片底到设备顶（含徽章） */
+  --card-safe-top:58px; --card-safe-bottom:62px;  /* 避开右上按钮与左下返回 */
+  --row-gap:var(--sp-4);
+  --stepper-size:34px;
+  --switch-w:40px; --switch-h:24px; --knob-size:16px; --knob-inset:var(--sp-1);
+  --slider-h:22px; --readout-w:44px;
+  --offline-opacity:.92;         /* 离线卡整体 */
+  /* ---- 组件：更多菜单 ---- */
+  --menu-w:200px; --menu-top:58px; --menu-pad:var(--sp-3);
+  --menu-item-pad-y:9px; --menu-item-pad-x:var(--sp-5);
+  /* ---- 组件：弹窗 ---- */
+  --modal-w:300px; --modal-pad:var(--sp-9); --scrim-pad:var(--sp-8);
+  --modal-btn-pad-y:var(--sp-4); --modal-btn-pad-x:var(--sp-7);
+}
+:root.night{
+  /* ---- 颜色 · 夜晚：深暖炭棕 + 琥珀金 ---- */
+  --c-stage-bg:#0d111c;
+  --c-surface:#2b211a;
+  --c-surface-sunken:#4a3b2f;
+  --c-ink:#f3e4cc;
+  --c-ink-sub:#c2a785;
+  --c-line:#120c08;
+  --c-accent:#f2b33d;
+  --c-on-accent:#2b1d0e;
+  --c-knob:#fff8ec;
+  --c-shadow-step:rgba(0,0,0,.6);
+  --c-shadow-soft:rgba(0,0,0,.45);
+  --c-scrim:rgba(4,5,10,.55);
+  --img-room:url(../art-sample/living-room-night.png);
+}
+
+/* ===================== 页面 ===================== */
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--c-stage-bg);font:var(--fs-body)/var(--lh-body) var(--font-ui);color:var(--c-ink)}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+button:disabled{cursor:not-allowed}
+:focus-visible{outline:var(--bw) solid var(--c-focus);outline-offset:var(--sp-1)}
+
+.stage{position:relative;height:100%;overflow:hidden;background:var(--c-stage-bg) var(--img-room) no-repeat}
+
+/* 面板通用外观 */
+.p{background:var(--c-surface);color:var(--c-ink);border:var(--border);border-radius:var(--r-panel);box-shadow:var(--sh-panel)}
+button.p:active{translate:0 var(--press-offset)}
+.num{font-variant-numeric:tabular-nums}
+
+/* 右上角昼夜 / 更多 */
+.fab{position:absolute;top:var(--fab-inset);right:var(--fab-inset);display:flex;gap:var(--fab-gap);z-index:var(--z-fab)}
+.fab button{width:var(--fab-size);height:var(--fab-size);display:grid;place-items:center;font-size:var(--fs-icon);line-height:1}
+
+/* 左下角返回全屋（预览按钮复用同一样式，靠右） */
+.back{position:absolute;bottom:var(--back-inset);padding:var(--back-pad-y) var(--back-pad-x);font-weight:var(--fw-medium);z-index:var(--z-back)}
+.back{left:var(--back-inset)}
+.dev{position:absolute;right:var(--back-inset);bottom:var(--back-inset);display:flex;gap:var(--fab-gap);z-index:var(--z-back)}
+.dev .back{position:static;color:var(--c-ink-sub);font-weight:var(--fw-regular)}
+
+/* 设备数值徽章 */
+.badge{position:absolute;transform:translate(-50%,-100%);padding:var(--badge-pad-y) var(--badge-pad-x);
+  font-size:var(--fs-caption);font-weight:var(--fw-medium);white-space:nowrap;z-index:var(--z-badge)}
+.badge.sel{background:var(--c-accent);color:var(--c-on-accent)}
+.badge.dead{color:var(--c-ink-sub)}
+
+/* 顶部居中浮条 */
+.toast{position:absolute;left:50%;top:var(--toast-top);width:max-content;max-width:calc(100% - var(--toast-side-reserve));
+  transform:translate(-50%,0);padding:var(--toast-pad-y) var(--toast-pad-x);font-size:var(--fs-body-s);font-weight:var(--fw-medium);
+  text-align:center;z-index:var(--z-toast);transition:opacity var(--dur-fade),transform var(--dur-fade)}
+.narrow .toast{top:var(--toast-top-narrow);max-width:calc(100% - 2 * var(--safe-edge))}
+.toast.hide{opacity:0;transform:translate(-50%,var(--toast-slide));pointer-events:none}
+
+/* 就近紧凑控制卡 */
+.card{position:absolute;width:var(--card-w);padding:var(--card-pad);z-index:var(--z-card)}
+.card h3{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-title);font-weight:var(--fw-bold)}
+.card .st{font-size:var(--fs-caption);color:var(--c-ink-sub);margin:var(--sp-1) 0 var(--sp-5)}
+.row{display:flex;align-items:center;gap:var(--row-gap);margin-top:var(--row-gap)}
+.row>span:first-child{flex:none}
+.seg{display:flex;flex:1;background:var(--c-surface-sunken);border-radius:var(--r-control);padding:var(--sp-1)}
+.seg button{flex:1;padding:var(--sp-2) 0;font-size:var(--fs-body-s);border-radius:var(--r-knob);color:var(--c-ink-sub);transition:background var(--dur-switch)}
+.seg button[aria-pressed=true]{background:var(--c-accent);color:var(--c-on-accent);font-weight:var(--fw-bold)}
+.step{width:var(--stepper-size);height:var(--stepper-size);font-size:var(--fs-stepper);font-weight:var(--fw-bold);
+  border:var(--border);border-radius:var(--r-control);background:var(--c-surface-sunken)}
+.temp{flex:1;text-align:center;font-size:var(--fs-readout);font-weight:var(--fw-bold)}
+.sw{position:relative;flex:none;width:var(--switch-w);height:var(--switch-h);border:var(--border);border-radius:var(--r-control);
+  background:var(--c-surface-sunken);transition:background var(--dur-switch)}
+.sw::after{content:"";position:absolute;top:var(--knob-inset);left:var(--knob-inset);width:var(--knob-size);height:var(--knob-size);
+  border-radius:var(--r-knob);background:var(--c-knob);transition:left var(--dur-switch)}
+.sw[aria-checked=true]{background:var(--c-accent)}
+.sw[aria-checked=true]::after{left:calc(var(--switch-w) - 2 * var(--bw) - var(--knob-size) - var(--knob-inset))}
+.sw:disabled,.step:disabled,.seg button:disabled,input[type=range]:disabled{opacity:var(--opacity-disabled)}
+input[type=range]{flex:1;width:0;min-width:0;height:var(--slider-h);accent-color:var(--c-accent)}
+.pct{flex:none;width:var(--readout-w);text-align:right;font-size:var(--fs-title);font-weight:var(--fw-bold)}
+/* 离线禁用态 */
+.card.dead{opacity:var(--offline-opacity)}
+.card.dead h3{color:var(--c-ink-sub)}
+.note{margin-top:var(--sp-2);font-size:var(--fs-body-s);line-height:var(--lh-para);color:var(--c-ink-sub)}
+
+/* 更多菜单 */
+.menu{position:absolute;top:var(--menu-top);right:var(--fab-inset);width:var(--menu-w);padding:var(--menu-pad);z-index:var(--z-menu);display:none}
+.menu.open{display:block}
+.menu>button,.menu label{display:flex;width:100%;align-items:center;justify-content:space-between;
+  padding:var(--menu-item-pad-y) var(--menu-item-pad-x);border-radius:var(--r-control);text-align:left;cursor:pointer}
+.menu>button:hover,.menu label:hover{background:var(--c-surface-sunken)}
+.menu hr{border:0;border-top:var(--bw-hair) solid var(--c-surface-sunken);margin:var(--sp-2) var(--sp-3)}
+
+/* 弹窗 */
+.scrim{position:absolute;inset:0;background:var(--c-scrim);display:none;place-items:center;z-index:var(--z-modal);padding:var(--scrim-pad)}
+.scrim.open{display:grid}
+.modal{width:min(var(--modal-w),100%);padding:var(--modal-pad)}
+.modal h3{font-size:var(--fs-dialog);font-weight:var(--fw-bold)}
+.modal p{margin:var(--sp-4) 0 var(--sp-8);line-height:var(--lh-para);color:var(--c-ink-sub)}
+.modal .acts{display:flex;gap:var(--sp-4);justify-content:flex-end}
+.modal .acts button{padding:var(--modal-btn-pad-y) var(--modal-btn-pad-x);border:var(--border);border-radius:var(--r-control);font-weight:var(--fw-medium)}
+.modal .acts .go{background:var(--c-accent);color:var(--c-on-accent)}
+
+/* 精简动画 */
+.calm *{transition:none!important}
+@media (prefers-reduced-motion:reduce){.stage *{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="fab">
+    <button class="p" data-act="time" aria-label="切换白天夜晚"></button>
+    <button class="p" data-act="menu" aria-label="更多" aria-expanded="false">⋯</button>
+  </div>
+  <div class="p menu" role="menu">
+    <button data-act="reshoot" role="menuitem">补拍房间</button>
+    <button data-act="retry" role="menuitem">重试更新地图</button>
+    <hr>
+    <label>精简动画 <button class="sw" role="switch" aria-checked="false" data-act="calm" aria-label="精简动画"></button></label>
+  </div>
+  <div class="p toast hide" role="status"></div>
+  <button class="p badge num" data-dev="ac"></button>
+  <button class="p badge num" data-dev="lamp"></button>
+  <button class="p badge dead" data-dev="air">离线</button>
+  <div class="p card"></div>
+  <button class="p back" data-act="back">‹ 返回全屋</button>
+  <!-- 仅供预览：触发浮条与弹窗，不属于产品界面 -->
+  <div class="dev"><button class="p back" data-act="replay">重放浮条</button><button class="p back" data-act="modal">弹窗</button></div>
+  <div class="scrim"><div class="p modal" role="dialog" aria-modal="true" aria-label="发现新设备">
+    <h3>发现新设备待确认</h3>
+    <p>米家里多了一台「卧室台灯」，要把它放进地图吗？</p>
+    <div class="acts"><button data-act="close">稍后</button><button class="go" data-act="close">放进地图</button></div>
+  </div></div>
+</div>
+<script>
+// 底图与设备锚点是素材数据（原图像素），不是样式
+const IMG_W=2720, IMG_H=1530;
+const ROOM={x:634,y:90,w:1457,h:1383};
+const DEV={ac:[1262,300,380], lamp:[771,712,800], air:[1959,985,1077]};  // x、设备顶、设备底
+const el=document.getElementById('stage');
+const st={dev:'ac',ac:{on:true,mode:'cool',t:26},lamp:{on:true,b:60},timer:0};
+const tok=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const px=n=>parseFloat(tok(n));
+const $=s=>el.querySelector(s);
+
+function cardHTML(){
+  if(st.dev==='ac'){const a=st.ac,dis=a.on?'':'disabled';return `
+  <h3>空调 <button class="sw" role="switch" aria-checked="${a.on}" data-act="acOn" aria-label="空调开关"></button></h3>
+  <div class="st">${a.on?(a.mode==='cool'?'制冷中':'制热中'):'已关闭'} · 室温 <span class="num">28°C</span></div>
+  <div class="row"><div class="seg" role="group" aria-label="模式">
+    <button data-act="mode" data-v="cool" aria-pressed="${a.mode==='cool'}" ${dis}>制冷</button>
+    <button data-act="mode" data-v="heat" aria-pressed="${a.mode==='heat'}" ${dis}>制热</button></div></div>
+  <div class="row"><button class="step" data-act="t" data-v="-1" aria-label="调低温度" ${dis}>−</button>
+    <span class="temp num">${a.t}°C</span>
+    <button class="step" data-act="t" data-v="1" aria-label="调高温度" ${dis}>+</button></div>`}
+  if(st.dev==='lamp'){const l=st.lamp;return `
+  <h3>落地灯 <button class="sw" role="switch" aria-checked="${l.on}" data-act="lampOn" aria-label="落地灯开关"></button></h3>
+  <div class="st">${l.on?'亮着':'关着'}</div>
+  <div class="row"><span>亮度</span><input type="range" min="1" max="100" value="${l.b}" data-act="bri" aria-label="亮度" ${l.on?'':'disabled'}>
+    <span class="pct num">${l.b}%</span></div>`}
+  return `
+  <h3>空气净化器 <button class="sw" role="switch" aria-checked="false" disabled aria-label="空气净化器开关"></button></h3>
+  <p class="note">米家离线，暂时不能控制</p>`}
+
+function render(){const c=$('.card');c.innerHTML=cardHTML();c.classList.toggle('dead',st.dev==='air');badges();layout()}
+function badges(){
+  $('[data-dev=ac]').textContent=st.ac.on?st.ac.t+'°C':'关';
+  $('[data-dev=lamp]').textContent=st.lamp.on?st.lamp.b+'%':'关';
+  el.querySelectorAll('[data-dev]').forEach(b=>b.classList.toggle('sel',b.dataset.dev===st.dev));
+}
+function layout(){
+  const W=el.clientWidth,H=el.clientHeight;
+  el.classList.toggle('narrow',W<px('--narrow-max'));
+  const top=px('--card-safe-top'),bot=px('--card-safe-bottom'),edge=px('--safe-edge');
+  const s=Math.min(W/ROOM.w,(H-top)/ROOM.h);
+  const ox=(W-ROOM.w*s)/2-ROOM.x*s, oy=(H-ROOM.h*s)/2-ROOM.y*s;
+  el.style.backgroundSize=`${IMG_W*s}px ${IMG_H*s}px`;
+  el.style.backgroundPosition=`${ox}px ${oy}px`;
+  const pos={};
+  for(const d in DEV){const [x,y,y2]=DEV[d];pos[d]=[ox+x*s,oy+y*s,oy+y2*s];
+    const b=$(`[data-dev=${d}]`);b.style.left=pos[d][0]+'px';b.style.top=(pos[d][1]-px('--badge-lift'))+'px'}
+  // 就近：优先放设备下方，放不下放上方，并夹在安全区内
+  const c=$('.card'),cw=c.offsetWidth,ch=c.offsetHeight,[ax,ay,ab]=pos[st.dev];
+  const x=Math.min(Math.max(edge,ax-cw/2),W-edge-cw);
+  let y=ab+px('--card-gap-below'); if(y+ch>H-bot)y=ay-px('--card-gap-above')-ch;
+  y=Math.min(Math.max(top,y),H-bot-ch);
+  c.style.left=x+'px';c.style.top=y+'px';
+}
+function toast(msg){
+  const t=$('.toast');t.textContent=msg;t.classList.remove('hide');
+  clearTimeout(st.timer);st.timer=setTimeout(()=>t.classList.add('hide'),px('--dur-toast'));
+}
+function menu(open){$('.menu').classList.toggle('open',open);$('[data-act=menu]').setAttribute('aria-expanded',open)}
+function setTime(night){
+  document.documentElement.classList.toggle('night',night);
+  const b=$('[data-act=time]');b.textContent=night?'☾':'☀';b.title=night?'夜晚':'白天';
+}
+el.addEventListener('click',e=>{
+  const dev=e.target.closest('[data-dev]');
+  if(dev){st.dev=dev.dataset.dev;menu(false);render();return}
+  const b=e.target.closest('[data-act]');
+  if(!b){menu(false);return}
+  if(b.disabled)return;
+  const a=b.dataset.act;
+  if(a==='time')setTime(!document.documentElement.classList.contains('night'));
+  else if(a==='menu')menu(!$('.menu').classList.contains('open'));
+  else if(a==='calm'){const on=b.getAttribute('aria-checked')!=='true';b.setAttribute('aria-checked',on);el.classList.toggle('calm',on)}
+  else if(a==='reshoot'){menu(false);toast('用 iPhone 绕客厅拍一圈就行')}
+  else if(a==='retry'){menu(false);toast('电脑还没开机，开机后会自动更新')}
+  else if(a==='back')toast('全屋页还没做，先看客厅');
+  else if(a==='replay')toast('电脑未开机，地图暂不更新');
+  else if(a==='modal')$('.scrim').classList.add('open');
+  else if(a==='close')$('.scrim').classList.remove('open');
+  else if(a==='acOn'){st.ac.on=!st.ac.on;render()}
+  else if(a==='lampOn'){st.lamp.on=!st.lamp.on;render()}
+  else if(a==='mode'){st.ac.mode=b.dataset.v;render()}
+  else if(a==='t'){st.ac.t=Math.min(30,Math.max(16,st.ac.t+ +b.dataset.v));render()}
+  if(a!=='menu'&&!b.closest('.menu'))menu(false);
+});
+el.addEventListener('input',e=>{if(e.target.dataset.act==='bri'){st.lamp.b=+e.target.value;$('.pct').textContent=st.lamp.b+'%';badges()}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('.scrim').classList.remove('open');menu(false)}});
+new ResizeObserver(layout).observe(el);
+const q=new URLSearchParams(location.search);   // ?night 直接打开夜晚
+setTime(q.has('night'));render();toast('电脑未开机，地图暂不更新');
+</script>
+</body>
+</html>

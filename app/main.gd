@@ -1,0 +1,154 @@
+extends Node
+
+const Fx = preload("res://render/anim/device_fx_manager.gd")
+const Fixture = preload("res://render/light_fixture_node.gd")
+const Router = preload("res://render/anim/fx_switch_router.gd")
+const ROOM = [Vector2(158,117),Vector2(320,40),Vector2(482,117),Vector2(482,251),Vector2(320,330),Vector2(158,251)]
+const SPOTS = {"ac":Vector2(297,79),"air":Vector2(462,222),"tv":Vector2(417,176),
+	"curtain":Vector2(225,105),"switch":Vector2(167,228),"lamp":Vector2(181,176),
+	"strip":Vector2(397,84),"vacuum":Vector2(350,283),"heater":Vector2(402,124),
+	"washer":Vector2(386,225),"speaker":Vector2(438,201),"security":Vector2(301,132),
+	"fan":Vector2(380,210),"humidifier":Vector2(266,230)}
+var room := Node2D.new()
+var interior := Polygon2D.new()
+var lamps := {}
+var devices := {}
+var states := {}
+var lighting = preload("res://render/living_room_lighting.gd").new()
+var uniform_updates: int:
+	get: return lighting.writes
+var reduced := false
+var night := false
+var base: Sprite2D
+var night_base: Texture2D
+const DAY = preload("res://assets/living-room-day.png")
+
+func background():
+	var sprite := Sprite2D.new()
+	sprite.texture = DAY
+	sprite.centered = false
+	sprite.scale = Vector2(640,360)/Vector2(sprite.texture.get_size())
+	return sprite
+
+func _ready():
+	Engine.max_fps = 30
+	get_tree().auto_accept_quit = false
+	if OS.has_feature("mobile"):
+		get_window().content_scale_size = Vector2i(390,360)
+		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+	add_child(room)
+	night_base = RoomBaseBaker.living_night(self,Vector2i(640,360))
+	base = background()
+	room.add_child(base)
+	interior.polygon = PackedVector2Array(ROOM)
+	interior.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	room.add_child(interior)
+	resize_room()
+	add_child(lighting)
+	lighting.setup(self)
+	for id in lighting.FIXTURES:
+		var light = Fixture.new()
+		interior.add_child(light)
+		light.set_process(false)
+		var halo = Node2D.new()
+		halo.material = lighting.material
+		light.add_child(halo)
+		if id=="lamp":
+			RoomBaseBaker.shape(light,[Vector2(180,185),Vector2(182,185),Vector2(182,248),Vector2(180,248)],Color("292b3c"))
+			RoomBaseBaker.shape(light,[Vector2(172,248),Vector2(181,245),Vector2(190,248),Vector2(190,251),Vector2(181,254),Vector2(172,251)],Color("36394a"))
+		var shape = [Vector2(173,166),Vector2(189,166),Vector2(194,187),Vector2(181,190),Vector2(168,187)]
+		if id=="strip": shape = [Vector2(321,44),Vector2(478,120),Vector2(478,122),Vector2(321,46)]
+		var off = RoomBaseBaker.shape(light,shape,Color("34394c"))
+		var on = RoomBaseBaker.shape(light,shape,Color("ffecaa",0.65))
+		light.setup(lighting.FIXTURES[id],off,on,halo)
+		lamps[id] = light
+		light.level_changed.connect(sync_light.bind(id))
+		apply_device(id,{"on":false,"brightness":80})
+	apply_device("ac",{"on":true,"mode":"cool","temperature":24})
+	apply_device("curtain",{"current_position":100})
+	apply_device("air",{"offline":true})
+	apply_device("tv",{"on":false})
+	get_viewport().size_changed.connect(resize_room)
+	add_child(preload("res://ui/controls.gd").new())
+	if OS.get_name() == "iOS" or "--capture" in OS.get_cmdline_user_args():
+		var capture := Capture.new()
+		capture.name = "Capture"
+		add_child(capture)
+
+func resize_room(zoom := 1.0):
+	var size = get_viewport().get_visible_rect().size
+	room.scale = Vector2.ONE*minf(size.x/360,size.y/360)*zoom
+	room.position = size/2-Vector2(320,180)*room.scale
+
+func in_view() -> bool:
+	return room.visible and Rect2(room.position+Vector2(150,22)*room.scale,Vector2(340,322)*room.scale).intersects(get_viewport().get_visible_rect())
+
+func sync_light(id):
+	if not in_view(): return
+	var halo = lamps[id].light_layer
+	var power = halo.modulate.a*states[id].get("brightness",100)/100.0
+	lighting.set_power(id,power)
+
+func apply_device(id, data):
+	states[id] = data.duplicate(true)
+	if id in lamps:
+		lamps[id].set_light(data.on,reduced)
+		sync_light(id)
+		return
+	if id=="switch":
+		for key in Router.targets(data):
+			if key in lamps:
+				apply_device(key,{"on":data.on,"brightness":states[key].brightness})
+	if not devices.has(id):
+		var node = Fx.new()
+		node.position = SPOTS[id]
+		node.bounds = Rect2(150,22,340,322)
+		interior.add_child(node)
+		devices[id] = node
+	devices[id].configure(id,data)
+
+func set_reduced(value):
+	reduced = value
+	for node in devices.values(): node.reduced = value
+	for lamp in lamps.values(): lamp.set_light(lamp.is_on,true)
+
+func set_night(value):
+	night = value
+	base.texture = night_base if night else DAY
+	base.scale = Vector2(640,360)/base.texture.get_size()
+	var curtain = states.curtain.duplicate()
+	curtain.night = night
+	apply_device("curtain",curtain)
+	devices.curtain.modulate = Color("566287") if night else Color.WHITE
+
+func _process(delta):
+	tick(delta)
+
+func tick(delta):
+	var visible_room := in_view()
+	var view := Rect2(150,22,340,322) if visible_room else Rect2()
+	for node in devices.values(): node.advance(delta,view)
+	if visible_room:
+		lighting.camera(room)
+		for id in lamps:
+			lamps[id]._process(delta)
+			sync_light(id)
+
+var save_failed := false
+
+func restore_session(result: Dictionary):
+	if result.get("ok") and result.get("crashed_last_time"):
+		var summary = result.recovery
+		var utc = Time.get_unix_time_from_datetime_string(summary.recovered_at_utc.trim_suffix("Z"))
+		var local = Time.get_time_string_from_unix_time(utc+8*3600).left(5)
+		$Controls.recovered(local,summary.room_count,summary.furniture_count,summary.device_count)
+
+func can_exit() -> bool:
+	var pending = states.values().any(func(s): return s.get("pending",false))
+	return $Controls.request_exit(pending,save_failed)
+
+func _notification(what):
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_node_ready() and can_exit():
+		get_tree().quit()
+
+const Capture = preload("res://ui/capture/capture_flow.gd")

@@ -1,0 +1,52 @@
+import Foundation
+import Security
+
+@objc(SHKeychainBridge)
+final class KeychainBridge: NSObject {
+    private func query(_ service: String, _ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account,
+         kSecAttrSynchronizable as String: false]
+    }
+
+    @objc(setSecret:account:value:)
+    func setSecret(_ service: String, account: String, value: String) -> Int {
+        guard !service.isEmpty, !account.isEmpty else { return 2002 }
+        let match = query(service, account)
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status = SecItemUpdate(match as CFDictionary, attributes as CFDictionary)
+        if status == errSecSuccess { return 0 }
+        guard status == errSecItemNotFound else { return 2002 }
+        let inserted = SecItemAdd(match.merging(attributes) { _, new in new } as CFDictionary, nil)
+        if inserted == errSecDuplicateItem {
+            return SecItemUpdate(match as CFDictionary, attributes as CFDictionary) == errSecSuccess ? 0 : 2002
+        }
+        return inserted == errSecSuccess ? 0 : 2002
+    }
+
+    @objc(getSecret:account:)
+    func getSecret(_ service: String, account: String) -> NSDictionary {
+        var match = query(service, account)
+        match[kSecReturnData as String] = true
+        match[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(match as CFDictionary, &result)
+        if status == errSecItemNotFound { return ["ok": false, "value": "", "err_code": 2001] }
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else { return ["ok": false, "value": "", "err_code": 2002] }
+        return ["ok": true, "value": value, "err_code": 0]
+    }
+
+    @objc(deleteSecret:account:)
+    func deleteSecret(_ service: String, account: String) -> Int {
+        switch SecItemDelete(query(service, account) as CFDictionary) {
+        case errSecSuccess: return 0
+        case errSecItemNotFound: return 2001
+        default: return 2002
+        }
+    }
+}

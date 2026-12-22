@@ -1,0 +1,68 @@
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+OpenGL API 3.3.0 Core Profile Context 26.5.2.260413 - Compatibility - Using Device: ATI Technologies Inc. - Radeon RX 580 Series
+
+{
+  "culled": {
+    "active_fx_nodes": 0,
+    "frames": 0,
+    "fx_cpu_ms": 0.0,
+    "writes": 0
+  },
+  "edge_changes": 529,
+  "errors": [],
+  "fixtures": {
+    "lamp": {
+      "blocked_pixels": 22680,
+      "foreground_changes": 0,
+      "inside_changes": 191669,
+      "outside_changes": 0,
+      "peak_red_delta": 153,
+      "reflected_pixels": 189823,
+      "restored_changes": 0
+    },
+    "strip": {
+      "blocked_pixels": 688,
+      "foreground_changes": 0,
+      "inside_changes": 43435,
+      "outside_changes": 0,
+      "peak_red_delta": 135,
+      "reflected_pixels": 42172,
+      "restored_changes": 0
+    }
+  },
+  "fps": 30.0,
+  "leak_pixels": 0,
+  "mask": {
+    "foreground": 24198,
+    "mismatches": 0,
+    "outside": 646848
+  },
+  "reduced": {
+    "active_fx_nodes": 0,
+    "frames": 0,
+    "fx_cpu_ms": 0.0,
+    "writes": 0
+  },
+  "renderer": "Radeon RX 580 Series",
+  "sequences": {
+    "A1-cool": 3,
+    "A1-dry": 3,
+    "A1-fan": 3,
+    "A1-heat": 3,
+    "A2-air": 3,
+    "A2-fan": 3,
+    "A3": 3,
+    "A4": 3,
+    "A5-heater": 3,
+    "A5-humidifier": 3,
+    "A5-vacuum": 3,
+    "A5-washer": 3,
+    "A6": 3,
+    "A7": 3,
+    "B1": 3,
+    "B1-unknown": 0,
+    "C1-bound": 3,
+    "C1-static": 0,
+    "reduced": 0
+  }
+}

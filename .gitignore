@@ -1,0 +1,28 @@
+# Auth & local runtime state
+.mijia-auth/
+.mit-home/
+.env
+.env.*
+
+# Python / tools
+.venv/
+.tools/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Generated verification output
+artifacts/verify/
+app/artifacts/verify/
+app/.godot/
+app/**/*.uid
+app/*.uid
+app/assets/*.import
+app/ios/plugins/SmartHomeNative/*.xcframework/

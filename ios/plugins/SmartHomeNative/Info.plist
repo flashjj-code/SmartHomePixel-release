@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSCameraUsageDescription</key>
+	<string>拍摄房间结构生成像素风户型图</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>同家庭 Wi-Fi 连接电脑同步地图与上传采集数据</string>
+	<key>NSBonjourServices</key>
+	<array><string>_smarthome._tcp</string></array>
+</dict>
+</plist>
