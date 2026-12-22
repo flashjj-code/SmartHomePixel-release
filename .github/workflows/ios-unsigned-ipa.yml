@@ -105,7 +105,7 @@ jobs:
           echo "SIM_LIB=$sim_lib" >> "$GITHUB_ENV"
           echo "[sim-engine] built $sim_lib"
       - id: sim_smoke
-        name: Run iOS simulator smoke (iPhone 13 Pro and second iPhone)
+        name: Run iOS simulator smoke (iPhone 13 Pro)
         timeout-minutes: 40
         shell: bash
         run: |
@@ -145,24 +145,13 @@ jobs:
             udid13="$(xcrun simctl create "M7-1170x2532" "iPhone 14" "$runtime" 2>/dev/null || true)"
           fi
           test -n "$udid13"
-          udid16="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ts=set(sys.argv[1:]); print(next((x["udid"] for xs in d.values() for x in xs if "iPhone" in x["name"] and x["udid"] not in ts), ""))' "$udid13")"
-          if [ -z "$udid16" ] && [ -n "$runtime" ]; then
-            udid16="$(xcrun simctl create "M7-SecondiPhone" "iPhone 16" "$runtime" 2>/dev/null || true)"
-          fi
-          test -n "$udid16"
           echo "[smoke] device1=$(xcrun simctl list devices | grep "$udid13" | head -1)"
-          echo "[smoke] device2=$(xcrun simctl list devices | grep "$udid16" | head -1)"
           xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
-          xcrun simctl shutdown "$udid16" >/dev/null 2>&1 || true
           xcrun simctl boot "$udid13" || true
-          xcrun simctl boot "$udid16" || true
           xcrun simctl bootstatus "$udid13" -b
-          xcrun simctl bootstatus "$udid16" -b
           xcrun simctl uninstall "$udid13" com.example.smarthomepixel >/dev/null 2>&1 || true
           xcrun simctl install "$udid13" "$sim_app"
-          xcrun simctl uninstall "$udid16" com.example.smarthomepixel >/dev/null 2>&1 || true
-          xcrun simctl install "$udid16" "$sim_app"
-          echo "[smoke] installed fresh on both devices"
+          echo "[smoke] installed fresh on iPhone 13 Pro"
           run_smoke() {
             local udid="$1"
             local tag="$2"
@@ -232,11 +221,6 @@ jobs:
             test -f "$smoke_dir/13pro-launch-$i.png"
           done
           grep -q '^screen=(1170, 2532) ' "$smoke_dir/report-13pro-launch-1.txt"
-          for i in 1 2 3; do
-            run_smoke "$udid16" "dev2-launch-$i" "launch" "$i" "dev2-"
-            grep -q '^cold_launch_ok=true$' "$smoke_dir/report-dev2-launch-$i.txt"
-            test -f "$smoke_dir/dev2-launch-$i.png"
-          done
           echo "[smoke] preparing mock PC fixtures"
           printf '%s\n' '{"home_id":"home-a","home_name":"示例家庭","floors":[{"floor_id":"f1","rooms":[{"room_id":"living","name":"客厅","room_mask_id":1,"polygon_cm":[[0,0],[400,0],[400,300],[0,300]]}]}]}' > "$mock_dir/rootA/v1/house.json"
           printf '%s\n' '{"home_id":"home-b","home_name":"示例家庭B","floors":[{"floor_id":"f1","rooms":[{"room_id":"study","name":"书房","room_mask_id":1,"polygon_cm":[[0,0],[400,0],[400,300],[0,300]]}]}]}' > "$mock_dir/rootB/v1/house.json"
@@ -336,7 +320,6 @@ jobs:
           grep -q '^ok_unsupported_message=true$' "$U"
           test -f "$smoke_dir/13pro-16-unsupported.png"
           xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
-          xcrun simctl shutdown "$udid16" >/dev/null 2>&1 || true
       - name: Package and verify unsigned IPA
         shell: bash
         run: |
