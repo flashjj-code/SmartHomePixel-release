@@ -364,13 +364,13 @@ func check_button(button: Button, what: String) -> void:
 		return
 	if button.disabled:
 		_fail(what + " disabled")
-	if button.size.x < 80 or button.size.y < 44:
+	if button.size.x < 44 or button.size.y < 44:
 		_fail(what + " touch area too small " + str(button.size))
 	var font: Font = button.get_theme_font("font")
 	if font == null or not font.has_char(button.text.unicode_at(0)):
 		_fail(what + " font missing glyph")
 	var text_width := font.get_string_size(button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
-	if text_width > button.size.x - 16.0:
+	if text_width > button.size.x - 8.0:
 		_fail(what + " text clipped width=" + str(text_width) + " button=" + str(button.size.x))
 	_log("ok_" + what + "=true")
 

@@ -167,6 +167,8 @@ jobs:
               return 1
             fi
             xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+            sleep 1
+            kill "$launcher" >/dev/null 2>&1 || true
             wait "$launcher" >/dev/null 2>&1 || true
           }
           xcrun simctl privacy "$udid" revoke camera com.example.smarthomepixel || true
