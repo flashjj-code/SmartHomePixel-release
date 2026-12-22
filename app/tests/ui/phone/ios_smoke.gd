@@ -23,6 +23,7 @@ var lines := PackedStringArray()
 var errors: Array[String] = []
 var capture: Control
 var mode := "launch"
+var _draw_seen := false
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT))
@@ -88,7 +89,7 @@ func _run() -> void:
 		if index.is_empty():
 			index = "1"
 		_log("launch_index=" + index)
-		await check_entry_screen()
+		check_entry_screen()
 		await shot("launch-" + index + ".png", "launch-" + index)
 		if errors.is_empty():
 			_log("cold_launch_ok=true")
@@ -121,7 +122,7 @@ func _run() -> void:
 		_fail("native bridge missing")
 		finish()
 		return
-	await check_entry_screen()
+	check_entry_screen()
 	await shot("01-entry.png", "entry")
 	var home_button := find_button("连接电脑")
 	if home_button == null:
@@ -150,7 +151,7 @@ func _run() -> void:
 	if back_button != null:
 		await tap(back_button)
 		await _frames(3)
-		await check_entry_screen()
+		check_entry_screen()
 		await shot("03-entry-return.png", "entry_return")
 	else:
 		_fail("back button missing")
@@ -264,7 +265,16 @@ func tap(control: Control) -> void:
 		await get_tree().process_frame
 
 func shot(name: String, stage: String) -> void:
-	await RenderingServer.frame_post_draw
+	_draw_seen = false
+	RenderingServer.frame_post_draw.connect(_on_frame_post_draw, CONNECT_ONE_SHOT)
+	var started := Time.get_ticks_msec()
+	while not _draw_seen and Time.get_ticks_msec() - started < 3000:
+		await get_tree().process_frame
+	if RenderingServer.frame_post_draw.is_connected(_on_frame_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_on_frame_post_draw)
+	if not _draw_seen:
+		_fail("frame_post_draw timeout " + name)
+		return
 	var image := get_viewport().get_texture().get_image()
 	if image == null or image.is_empty():
 		_fail("empty screenshot " + name)
@@ -273,6 +283,9 @@ func shot(name: String, stage: String) -> void:
 	var result := image.save_png(path)
 	_log("shot=" + name + " size=" + str(image.get_size()) + " result=" + str(result))
 	check_text_pixels(image, stage)
+
+func _on_frame_post_draw() -> void:
+	_draw_seen = true
 
 func check_text_pixels(image: Image, stage: String) -> void:
 	var canvas := get_viewport().get_visible_rect().size

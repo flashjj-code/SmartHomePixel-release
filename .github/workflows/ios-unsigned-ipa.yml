@@ -123,6 +123,7 @@ jobs:
             local tag="$1"
             local mode="$2"
             local index="${3:-}"
+            echo "[smoke] starting $tag mode=$mode"
             xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
             sleep 1
             local log="$smoke_dir/sim-app-$tag.log"
@@ -140,6 +141,7 @@ jobs:
               if ! kill -0 "$launcher" 2>/dev/null; then
                 echo "app exited before writing report ($tag)" >&2
                 cat "$log" >&2 || true
+                kill -9 "$launcher" >/dev/null 2>&1 || true
                 return 1
               fi
               sleep 1
@@ -148,12 +150,14 @@ jobs:
               echo "report timeout ($tag)" >&2
               cat "$log" >&2 || true
               xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+              kill -9 "$launcher" >/dev/null 2>&1 || true
               return 1
             fi
             sleep 2
             if ! kill -0 "$launcher" 2>/dev/null; then
               echo "app exited after report ($tag)" >&2
               cat "$log" >&2 || true
+              kill -9 "$launcher" >/dev/null 2>&1 || true
               return 1
             fi
             cp "$report" "$smoke_dir/report-$tag.txt"
@@ -166,10 +170,12 @@ jobs:
               cat "$log" >&2
               return 1
             fi
+            echo "[smoke] $tag report written, stopping app"
             xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
             sleep 1
             kill "$launcher" >/dev/null 2>&1 || true
-            wait "$launcher" >/dev/null 2>&1 || true
+            sleep 1
+            kill -9 "$launcher" >/dev/null 2>&1 || true
           }
           xcrun simctl privacy "$udid" revoke camera com.example.smarthomepixel || true
           for i in 1 2 3; do
