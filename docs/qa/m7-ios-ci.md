@@ -29,4 +29,4 @@ GitHub Actions workflow `.github/workflows/ios-unsigned-ipa.yml` 在 `macos-15` 
 
 本流程只在 macOS 15 CI 上编译与打包，不运行 Godot 单元测试、不安装到真机、不签名。公开快照排除了 `.mijia-auth/`、`.mit-home/`、`.venv/`、`.tools/`、6 个测试私钥文件（`app/tests/fixtures/m25/*.key.pem`）以及运行日志与本地路径。
 
-后续 1.0.1 已加入手机首屏检查、arm64 模拟器真应用烟测与截图（出包前强制通过），详见 [m7-ios-ui-fix.md](m7-ios-ui-fix.md)。
+后续 1.0.1/1.0.2 已加入手机首屏检查、arm64 模拟器真应用烟测与截图（出包前强制通过）；1.0.2 进一步加入 3 次冷启动、逐按钮走查、拒绝相机权限与不支持路径验证，详见 [m7-ios-ui-fix.md](m7-ios-ui-fix.md)。

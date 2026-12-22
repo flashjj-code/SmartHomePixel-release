@@ -23,4 +23,4 @@
 | [design/UI-DESIGN-TOKENS.md](design/UI-DESIGN-TOKENS.md) | 设计令牌表（白天值、夜晚值、用途）和 5 类组件视觉规范，供 Godot 4 主题 1:1 复刻。 |
 | [art-sample/](art-sample/) | 客厅 HD-2D 像素定妆图（`living-room-day.png` 白天、`living-room-night.png` 夜晚，2720×1530），作为 UI 原型与定稿页的底图。 |
 | [M7 iOS CI](qa/m7-ios-ci.md) | macOS 15 上构建原生插件与无签名 iOS 导出的 workflow 说明、首次全绿记录与验证边界。 |
-| [M7 iPhone 首屏修复](qa/m7-ios-ui-fix.md) | 1.0.1 修复 iPhone 首屏无文字/横屏错位/无法操作：内置中文字体、竖屏与安全区布局、自动检查与模拟器烟测证据。 |
+| [M7 iPhone 首屏修复](qa/m7-ios-ui-fix.md) | 1.0.2 修复 iPhone 首屏无文字/横屏错位/无法操作：内置中文字体、竖屏与安全区布局、3 次冷启动与逐按钮模拟器验收证据。 |
