@@ -68,7 +68,7 @@ jobs:
           mkdir -p "$export_root"
           "$GODOT_BIN" --headless --path app --export-release iOS "$export_root/SmartHomePixel.ipa" 2>&1 | tee "$RUNNER_TEMP/godot-export.log"
           test -d "$export_root/SmartHomePixel.xcodeproj"
-          test -f "$export_root/SmartHomePixel-Info.plist"
+          test -f "$export_root/SmartHomePixel/SmartHomePixel-Info.plist"
           test -d "$export_root/SmartHomePixel"
           xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
           app="$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d -print -quit)"
