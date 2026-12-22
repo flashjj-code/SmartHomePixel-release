@@ -234,7 +234,7 @@ static RoomPlanBridge *room_plan;
 static KeychainBridge *keychain;
 static BonjourBridge *bonjour;
 
-extern "C" void init_smart_home_native() {
+void init_smart_home_native() {
 	ClassDB::register_class<RoomPlanBridge>();
 	ClassDB::register_class<KeychainBridge>();
 	ClassDB::register_class<BonjourBridge>();
@@ -246,7 +246,7 @@ extern "C" void init_smart_home_native() {
 	Engine::get_singleton()->add_singleton(Engine::Singleton("BonjourBridge", bonjour));
 }
 
-extern "C" void deinit_smart_home_native() {
+void deinit_smart_home_native() {
 	Engine::get_singleton()->remove_singleton("BonjourBridge");
 	Engine::get_singleton()->remove_singleton("KeychainBridge");
 	Engine::get_singleton()->remove_singleton("RoomPlanBridge");

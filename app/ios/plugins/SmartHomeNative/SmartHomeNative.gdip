@@ -7,7 +7,7 @@ deinitialization="deinit_smart_home_native"
 [dependencies]
 linked=[]
 embedded=[]
-system=["ARKit.framework", "AVFoundation.framework", "CoreImage.framework", "Foundation.framework", "Network.framework", "RoomPlan.framework", "Security.framework", "UIKit.framework"]
+system=["ARKit.framework", "AVFoundation.framework", "CoreImage.framework", "Foundation.framework", "Metal.framework", "Network.framework", "QuartzCore.framework", "RoomPlan.framework", "Security.framework", "UIKit.framework"]
 linker_flags=["-ObjC", "-L/usr/lib/swift"]
 
 [plist]
