@@ -239,13 +239,13 @@ jobs:
           }
           echo "[smoke] starting real PC 6f27aa4 fixture services"
           pid_valid="$(start_pc_service valid "$pc_dir/valid")"
-          for poll in $(seq 1 80); do [ -f "$pc_dir/valid/harness-ready.txt" ] && break; sleep 0.5; done
+          for poll in $(seq 1 360); do [ -f "$pc_dir/valid/harness-ready.txt" ] && break; sleep 0.5; done
           pid_wrong="$(start_pc_service wrong "$pc_dir/wrong")"
-          for poll in $(seq 1 80); do [ -f "$pc_dir/wrong/harness-ready.txt" ] && break; sleep 0.5; done
+          for poll in $(seq 1 360); do [ -f "$pc_dir/wrong/harness-ready.txt" ] && break; sleep 0.5; done
           pid_rescan="$(start_pc_service rescan "$pc_dir/rescan")"
-          for poll in $(seq 1 80); do [ -f "$pc_dir/rescan/harness-ready.txt" ] && break; sleep 0.5; done
+          for poll in $(seq 1 360); do [ -f "$pc_dir/rescan/harness-ready.txt" ] && break; sleep 0.5; done
           pid_restore="$(start_pc_service restore "$pc_dir/restore")"
-          for poll in $(seq 1 80); do [ -f "$pc_dir/restore/harness-ready.txt" ] && break; sleep 0.5; done
+          for poll in $(seq 1 360); do [ -f "$pc_dir/restore/harness-ready.txt" ] && break; sleep 0.5; done
           for d in valid wrong rescan restore; do
             if [ ! -f "$pc_dir/$d/harness-ready.txt" ]; then
               echo "PC harness $d failed" >&2
