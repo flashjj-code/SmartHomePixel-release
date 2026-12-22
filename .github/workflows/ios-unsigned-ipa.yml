@@ -129,7 +129,7 @@ jobs:
           fi
           echo "[smoke] python=$PY"
           SITE="$("$PY" -c 'import site; print(site.getsitepackages()[0])')"
-          TAG="$("$PY" -c 'import sysconfig; print(sysconfig.get_config_var("cache_tag") + "-" + sysconfig.get_platform())')"
+          TAG="$("$PY" -c 'import sys, sysconfig; print(sys.implementation.cache_tag + "-" + sysconfig.get_platform())')"
           mkdir -p ".tools/pc/$TAG"
           ln -sfn "$SITE" ".tools/pc/$TAG/env-ci"
           printf 'env-ci' > ".tools/pc/$TAG/active"
