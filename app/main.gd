@@ -76,7 +76,7 @@ func _ready():
 		var capture := Capture.new()
 		capture.name = "Capture"
 		add_child(capture)
-	if OS.get_environment("SMARTHOME_UI_SMOKE") == "1":
+	if not OS.get_environment("SMARTHOME_UI_SMOKE").is_empty():
 		add_child(load("res://tests/ui/phone/ios_smoke.gd").new())
 
 func _phone_mode() -> bool:

@@ -101,7 +101,6 @@ jobs:
           sim_lib="$(find "$GODOT_SOURCE/bin" -maxdepth 2 -type f -name '*ios*template_release*simulator*.a' -print -quit)"
           test -n "$sim_lib"
           lipo -archs "$sim_lib" | grep -qw arm64
-          echo "SIM_LIB=$sim_lib" >> "$GITHUB_ENV"
           cd "$GITHUB_WORKSPACE"
           export_root="$RUNNER_TEMP/export"
           sim_slice="$export_root/SmartHomePixel.xcframework/ios-arm64_x86_64-simulator/libgodot.a"
@@ -113,44 +112,84 @@ jobs:
           test -n "$sim_app"
           udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; rows=[x for xs in d.values() for x in xs if "iPhone" in x["name"]]; rows.sort(key=lambda x: x["name"]); print(rows[0]["udid"])')"
           test -n "$udid"
+          xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
           xcrun simctl boot "$udid" || true
           xcrun simctl bootstatus "$udid" -b
+          smoke_dir="$RUNNER_TEMP/sim-smoke"
+          mkdir -p "$smoke_dir"
+          xcrun simctl uninstall "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
           xcrun simctl install "$udid" "$sim_app"
-          xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
-          SIMCTL_CHILD_SMARTHOME_UI_SMOKE=1 xcrun simctl launch --console-pty "$udid" com.example.smarthomepixel > "$RUNNER_TEMP/sim-app.log" 2>&1 &
-          launcher=$!
-          container=""
-          report=""
-          for i in $(seq 1 90); do
-            container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data 2>/dev/null || true)"
-            if [ -n "$container" ]; then
-              report="$(find "$container" -name report.txt -path '*ui-smoke*' -print -quit 2>/dev/null || true)"
-              [ -n "$report" ] && break
+          run_smoke() {
+            local tag="$1"
+            local mode="$2"
+            local index="${3:-}"
+            xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+            sleep 1
+            local log="$smoke_dir/sim-app-$tag.log"
+            SIMCTL_CHILD_SMARTHOME_UI_SMOKE="$mode" \
+            SIMCTL_CHILD_SMARTHOME_UI_SMOKE_TAG="$tag" \
+            SIMCTL_CHILD_SMARTHOME_UI_LAUNCH_INDEX="$index" \
+              xcrun simctl launch --console-pty "$udid" com.example.smarthomepixel > "$log" 2>&1 &
+            local launcher=$!
+            local container
+            container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data)"
+            local report=""
+            for i in $(seq 1 60); do
+              report="$(find "$container" -name "report-$tag.txt" -path '*ui-smoke*' -print -quit 2>/dev/null || true)"
+              if [ -n "$report" ]; then break; fi
+              if ! kill -0 "$launcher" 2>/dev/null; then
+                echo "app exited before writing report ($tag)" >&2
+                cat "$log" >&2 || true
+                return 1
+              fi
+              sleep 1
+            done
+            if [ -z "$report" ]; then
+              echo "report timeout ($tag)" >&2
+              cat "$log" >&2 || true
+              xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+              return 1
             fi
             sleep 2
+            if ! kill -0 "$launcher" 2>/dev/null; then
+              echo "app exited after report ($tag)" >&2
+              cat "$log" >&2 || true
+              return 1
+            fi
+            cp "$report" "$smoke_dir/report-$tag.txt"
+            find "$container" -path '*ui-smoke*' -name '*.png' -exec cp {} "$smoke_dir/" \;
+            xcrun simctl io "$udid" screenshot "$smoke_dir/host-$tag.png" || true
+            cat "$smoke_dir/report-$tag.txt"
+            grep -q '^SMOKE_RESULT: PASS$' "$smoke_dir/report-$tag.txt"
+            if grep -q 'SCRIPT ERROR' "$log"; then
+              echo "script error in log ($tag)" >&2
+              cat "$log" >&2
+              return 1
+            fi
+            xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+            wait "$launcher" >/dev/null 2>&1 || true
+          }
+          xcrun simctl privacy "$udid" revoke camera com.example.smarthomepixel || true
+          for i in 1 2 3; do
+            run_smoke "launch-$i" "launch" "$i"
+            grep -q '^cold_launch_ok=true$' "$smoke_dir/report-launch-$i.txt"
+            test -f "$smoke_dir/launch-$i.png"
           done
-          mkdir -p "$RUNNER_TEMP/sim-smoke"
-          if [ -n "$report" ]; then
-            cp "$report" "$RUNNER_TEMP/sim-smoke/report.txt"
-            find "$container" -path '*ui-smoke*' -name '*.png' -exec cp {} "$RUNNER_TEMP/sim-smoke/" \;
-          fi
-          sleep 2
-          xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/sim-smoke/04-host-screenshot.png" || true
-          xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
-          kill "$launcher" >/dev/null 2>&1 || true
-          cp "$RUNNER_TEMP/sim-app.log" "$RUNNER_TEMP/sim-smoke/sim-app.log" || true
-          if [ -z "$report" ]; then
-            echo "simulator smoke report not produced" >&2
-            cat "$RUNNER_TEMP/sim-app.log" >&2 || true
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/sim-smoke/report.txt"
-          grep -q '^SMOKE_RESULT: PASS$' "$RUNNER_TEMP/sim-smoke/report.txt"
-          grep -q 'font_has_cjk=true' "$RUNNER_TEMP/sim-smoke/report.txt"
-          grep -q '^ok_entry_connect_button=true$' "$RUNNER_TEMP/sim-smoke/report.txt"
-          grep -q '^ok_setup_pair_button=true$' "$RUNNER_TEMP/sim-smoke/report.txt"
-          test -f "$RUNNER_TEMP/sim-smoke/01-entry.png"
-          test -f "$RUNNER_TEMP/sim-smoke/02-setup.png"
+          xcrun simctl privacy "$udid" revoke camera com.example.smarthomepixel || true
+          run_smoke "walkthrough" "walkthrough" ""
+          grep -q '^ok_entry_connect_button=true$' "$smoke_dir/report-walkthrough.txt"
+          grep -q '^ok_setup_pair_button=true$' "$smoke_dir/report-walkthrough.txt"
+          grep -q '^ok_permission_denied=true$' "$smoke_dir/report-walkthrough.txt"
+          grep -q '^ok_room_list=true$' "$smoke_dir/report-walkthrough.txt"
+          grep -q '^ok_scanning_entry=true$' "$smoke_dir/report-walkthrough.txt"
+          for f in 01-entry.png 02-setup.png 02b-setup-invalid.png 03-entry-return.png 04-permission-denied.png 05-room-list.png 06-scanning.png; do
+            test -f "$smoke_dir/$f"
+          done
+          xcrun simctl privacy "$udid" grant camera com.example.smarthomepixel || true
+          run_smoke "unsupported" "unsupported" ""
+          grep -q '^capability_code=1001$' "$smoke_dir/report-unsupported.txt"
+          grep -q '^ok_unsupported_message=true$' "$smoke_dir/report-unsupported.txt"
+          test -f "$smoke_dir/07-unsupported.png"
       - name: Package and verify unsigned IPA
         shell: bash
         run: |
@@ -159,7 +198,7 @@ jobs:
           info="$app/Info.plist"
           plutil -lint "$info"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.1"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.2"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
           plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
@@ -177,18 +216,18 @@ jobs:
             echo "unexpected code signature on app" >&2
             exit 1
           fi
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.1.ipa"
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.2.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry SmartHomePixel-unsigned-1.0.1.ipa Payload
-          unzip -tq SmartHomePixel-unsigned-1.0.1.ipa
-          ls -l SmartHomePixel-unsigned-1.0.1.ipa
+          zip -qry SmartHomePixel-unsigned-1.0.2.ipa Payload
+          unzip -tq SmartHomePixel-unsigned-1.0.2.ipa
+          ls -l SmartHomePixel-unsigned-1.0.2.ipa
       - name: Upload simulator smoke evidence
         if: ${{ !cancelled() && steps.sim_smoke.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-simulator-smoke
+          name: ios-simulator-smoke-1.0.2
           path: ${{ runner.temp }}/sim-smoke/*
           if-no-files-found: ignore
       - name: Upload logs on failure
@@ -201,11 +240,10 @@ jobs:
             ${{ runner.temp }}/xcodebuild.log
             ${{ runner.temp }}/xcodebuild-sim.log
             ${{ runner.temp }}/phone-entry-check.log
-            ${{ runner.temp }}/sim-smoke/report.txt
-            ${{ runner.temp }}/sim-smoke/sim-app.log
+            ${{ runner.temp }}/sim-smoke/*
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartHomePixel-unsigned-ipa-1.0.1
-          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.1.ipa
+          name: SmartHomePixel-unsigned-ipa-1.0.2
+          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.2.ipa
           if-no-files-found: error

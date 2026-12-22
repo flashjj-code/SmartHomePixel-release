@@ -42,9 +42,9 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc public func checkCapability() -> NSDictionary {
-        guard RoomCaptureSession.isSupported else { return ["supported": false, "code": 1001] }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized: return ["supported": true, "code": 0]
+        case .authorized:
+            break
         case .notDetermined:
             if !requestingPermission {
                 requestingPermission = true
@@ -58,6 +58,8 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
             return ["supported": false, "code": 1006]
         default: return ["supported": false, "code": 1002]
         }
+        guard RoomCaptureSession.isSupported else { return ["supported": false, "code": 1001] }
+        return ["supported": true, "code": 0]
     }
 
     @objc(startRoomScan:room:share:)
