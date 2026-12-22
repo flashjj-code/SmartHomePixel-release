@@ -104,7 +104,7 @@ public final class QRScannerBridge: NSObject, AVCaptureMetadataOutputObjectsDele
         let preview = AVCaptureVideoPreviewLayer(session: session)
         preview.videoGravity = .resizeAspectFill
         preview.frame = controller.view.bounds
-        preview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        preview.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         controller.view.layer.addSublayer(preview)
         addOverlay(to: controller.view)
         presenter = controller
