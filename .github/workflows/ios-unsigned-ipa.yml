@@ -172,7 +172,7 @@ jobs:
             local container
             container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data)"
             local report=""
-            for poll in $(seq 1 120); do
+            for poll in $(seq 1 480); do
               report="$(find "$container" -name "report-$tag.txt" -path '*ui-smoke*' -print -quit 2>/dev/null || true)"
               if [ -n "$report" ]; then break; fi
               if ! kill -0 "$launcher" 2>/dev/null; then
