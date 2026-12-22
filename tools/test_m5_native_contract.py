@@ -13,6 +13,7 @@ METHODS = {
                        "finish_room_scan", "build_merged_structure"),
     "KeychainBridge": ("set_secret", "get_secret", "delete_secret"),
     "BonjourBridge": ("start_browse", "stop_browse", "resolve_peer"),
+    "QRScannerBridge": ("start_scan", "stop_scan", "scan_image"),
 }
 
 
@@ -23,7 +24,10 @@ def verify():
     bridge = (PLUGIN / "SmartHomeNative.mm").read_text(encoding="utf-8")
     for operation in ("initialization", "deinitialization"):
         symbol = config["config"][operation].strip('"')
-        assert re.search(r'extern "C" void ' + symbol + r'\(', bridge), symbol
+        # Godot 4.8's generated iOS dummy.cpp calls the plugin entrypoints with
+        # C++ linkage; the plugin intentionally defines them without extern "C".
+        assert re.search(r'(?<!extern "C" )(?<!extern "C"\n)\bvoid ' + symbol + r'\(', bridge), symbol
+        assert not re.search(r'extern "C" void ' + symbol + r'\(', bridge), symbol + " must use C++ linkage"
     for singleton, methods in METHODS.items():
         assert f'Engine::Singleton("{singleton}"' in bridge, singleton
         for method in methods:
@@ -32,8 +36,14 @@ def verify():
         info = plistlib.load(source)
     for permission in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
                        "NSBonjourServices"):
-        assert permission.lower() in str(list(config["plist"])).lower(), permission
         assert info[permission], permission
+    plist_keys = str(list(config["plist"])).lower()
+    preset = ROOT / "app/export_presets.cfg"
+    preset_text = preset.read_text(encoding="utf-8") if preset.is_file() else ""
+    camera_in_preset = re.search(r'privacy/camera_usage_description\s*=\s*"[^"]+"', preset_text) is not None
+    assert "nscamerausagedescription" in plist_keys or camera_in_preset, "NSCameraUsageDescription"
+    for permission in ("NSLocalNetworkUsageDescription", "NSBonjourServices"):
+        assert permission.lower() in plist_keys, permission
     keychain = (PLUGIN / "KeychainBridge.swift").read_text(encoding="utf-8")
     assert "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in keychain, "Keychain uses the specified accessibility class"
     assert "kSecAttrSynchronizable as String: false" in keychain

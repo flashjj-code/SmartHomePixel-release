@@ -16,29 +16,35 @@ var _keychain: Object
 var _bonjour: Object
 var _scanner: Object
 var _sync: Node
-var _client := Sync.new()
+var _client = Sync.new()
 var _content: VBoxContainer
 var _margin: MarginContainer
+var _scroll: ScrollContainer
 var _status: Label
 var _complete: Button
+var _progress_label: Label
 var _config := {}
 var _notice := ""
+var _local_net_notice := ""
+var _connection_notice := ""
+var _connection_failed := false
+var _connection_checking := false
 var _busy := false
 var _checking := false
-var _setup_host: LineEdit
-var _setup_payload: TextEdit
-var _setup_error: Label
-var _setup_host_text := ""
-var _setup_payload_text := ""
+var _page := "entry"
+var _scan_from_room_list := false
 var _peers := {}
-var _pairing_mode := ""
+var _peer_resolve_error := 0
 var _pending_qr := {}
 var _pending_wrap := {}
 var _pending_payload_host := ""
-var _pending_host := ""
+var _pending_hosts: Array[String] = []
 var _pending_device := ""
 var _pending_code := ""
-var _manual_settings := {}
+var _drag_tracking := false
+var _drag_active := false
+var _drag_total := 0.0
+const DRAG_THRESHOLD := 10.0
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -46,17 +52,24 @@ func _ready() -> void:
 	resized.connect(_on_resized)
 	add_child(_client)
 	_sync = _client
+	if _client.has_signal("attempt"):
+		_client.attempt.connect(_on_attempt)
 	for id in ["RoomPlanBridge", "KeychainBridge", "BonjourBridge", "QRScannerBridge"]:
 		if not Engine.has_singleton(id):
 			continue
 		match id:
-			"RoomPlanBridge": _bridge = Engine.get_singleton(id)
-			"KeychainBridge": _keychain = Engine.get_singleton(id)
+			"RoomPlanBridge":
+				if _bridge == null:
+					_bridge = Engine.get_singleton(id)
+			"KeychainBridge":
+				if _keychain == null:
+					_keychain = Engine.get_singleton(id)
 			"BonjourBridge": _bonjour = Engine.get_singleton(id)
 			"QRScannerBridge": _scanner = Engine.get_singleton(id)
 	if _bonjour:
 		_bonjour.peer_found.connect(_peer_found)
 		_bonjour.peer_lost.connect(func(id: String): _peers.erase(id))
+		_bonjour.peer_resolve_failed.connect(_peer_resolve_failed)
 		_bonjour.local_net_denied.connect(_local_net_denied)
 		_bonjour.start_browse("_smarthome._tcp")
 	if _scanner:
@@ -69,8 +82,45 @@ func _ready() -> void:
 		saved = JSON.parse_string(FileAccess.get_file_as_string(SETTINGS))
 	if saved is Dictionary and _keychain and _restore(saved):
 		enter(saved, _bridge, _client)
+		_check_saved_connection.call_deferred()
 	else:
 		_show_entry()
+
+func _input(event: InputEvent) -> void:
+	if not is_instance_valid(_scroll):
+		return
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			if _scrollable_now():
+				_drag_tracking = true
+				_drag_active = false
+				_drag_total = 0.0
+			else:
+				_drag_tracking = false
+				_drag_active = false
+		elif _drag_tracking:
+			_drag_tracking = false
+			if _drag_active:
+				_drag_active = false
+				get_viewport().set_input_as_handled()
+	elif event is InputEventScreenDrag and _drag_tracking:
+		var delta: Vector2 = event.relative
+		_drag_total += delta.length()
+		if not _drag_active and _drag_total > DRAG_THRESHOLD:
+			_drag_active = true
+		if _drag_active:
+			_scroll.scroll_vertical = int(round(_scroll.scroll_vertical - delta.y))
+			get_viewport().set_input_as_handled()
+
+func _scrollable_now() -> bool:
+	if not is_instance_valid(_scroll):
+		return false
+	var bar := _scroll.get_v_scroll_bar()
+	return bar != null and bar.max_value > bar.page + 1.0
+
+func _on_attempt(_address: String, index: int, total: int) -> void:
+	if is_instance_valid(_progress_label):
+		_progress_label.text = "正在尝试连接电脑（%d/%d）…" % [index, total]
 
 func enter(config: Dictionary, bridge: Object, sync: Node) -> void:
 	if _bridge and _bridge != bridge:
@@ -78,6 +128,7 @@ func enter(config: Dictionary, bridge: Object, sync: Node) -> void:
 	_bridge = bridge
 	_sync = sync
 	_config = config
+	_scan_from_room_list = false
 	state = State.new()
 	if not _bridge:
 		_show_entry("此设备无法使用房间采集。")
@@ -128,7 +179,6 @@ func _notification(what: int) -> void:
 
 func _on_resized() -> void:
 	_apply_safe_margins()
-	_update_input_heights()
 
 func _landscape() -> bool:
 	var rect := get_viewport_rect().size
@@ -159,10 +209,6 @@ func _apply_safe_margins() -> void:
 	for side in insets:
 		_margin.add_theme_constant_override("margin_" + side, int(insets[side]))
 
-func _update_input_heights() -> void:
-	if is_instance_valid(_setup_payload):
-		_setup_payload.custom_minimum_size.y = 64.0 if _landscape() else 132.0
-
 func _layout(title: String, message := "") -> void:
 	for child in get_children():
 		if child is Control:
@@ -170,25 +216,32 @@ func _layout(title: String, message := "") -> void:
 			child.queue_free()
 	_margin = null
 	_content = null
-	_setup_host = null
-	_setup_payload = null
-	_setup_error = null
+	_scroll = null
+	_progress_label = null
 	var bg := ColorRect.new()
 	bg.color = Style.STAGE
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
 	bg.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	add_child(scroll)
-	scroll.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var margin := MarginContainer.new()
 	_margin = margin
-	margin.size_flags_horizontal = SIZE_EXPAND_FILL
-	scroll.add_child(margin)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(margin)
+	margin.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_apply_safe_margins()
+	var scroll := ScrollContainer.new()
+	_scroll = scroll
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(scroll)
+	scroll.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var panel := PanelContainer.new()
-	margin.add_child(panel)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.size_flags_horizontal = SIZE_EXPAND_FILL
+	scroll.add_child(panel)
 	_content = VBoxContainer.new()
+	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(_content)
 	_label(title, 20)
 	if not message.is_empty():
@@ -199,6 +252,7 @@ func _label(value: String, font_size := 15, parent: Container = _content) -> Lab
 	label.text = value
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.size_flags_horizontal = SIZE_EXPAND_FILL
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.add_theme_font_size_override("font_size", font_size)
 	parent.add_child(label)
 	return label
@@ -207,6 +261,8 @@ func _button(value: String, action: Callable, primary := false, parent: Containe
 	var button := Button.new()
 	button.text = value
 	button.custom_minimum_size = Vector2(0, 48)
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.focus_mode = Control.FOCUS_NONE
 	button.add_theme_font_size_override("font_size", 16)
 	if primary:
 		button.theme_type_variation = "PrimaryButton"
@@ -214,42 +270,68 @@ func _button(value: String, action: Callable, primary := false, parent: Containe
 	parent.add_child(button)
 	return button
 
+func _scroll_top() -> void:
+	if is_instance_valid(_scroll):
+		_scroll.scroll_vertical = 0
+
+func _show_connecting(message: String) -> void:
+	_layout("正在连接电脑", message)
+	_progress_label = _label("正在尝试连接电脑…", 13)
+	_page = "connecting"
+
+func _back_to_source() -> void:
+	if _scan_from_room_list and not state.rooms.is_empty():
+		if state.stage != State.Stage.ROOM_LIST:
+			state.stage = State.Stage.ROOM_LIST
+		_render()
+	else:
+		_show_entry()
+
 func _show_problem(title: String, message: String, primary_text: String, primary_action: Callable,
-		show_scan := true, show_manual := true, back_action = null) -> void:
-	_layout(title, message)
+		show_scan := true, back_action = null) -> void:
+	var full := message
+	if not _local_net_notice.is_empty() and not full.contains(_local_net_notice):
+		full += "\n" + _local_net_notice
+	_layout(title, full)
+	_page = "problem"
 	if not primary_text.is_empty():
 		_button(primary_text, primary_action, true)
 	if show_scan:
-		_button("重新扫码", _start_scan_flow)
-	if show_manual:
-		_button("手动粘贴配对资料", _show_setup)
+		_button("重新扫码", _restart_scan)
 	if back_action is Callable and back_action.is_valid():
 		_button("返回", back_action)
 	else:
-		_button("返回", func(): _show_entry())
+		_button("返回", _back_to_source)
+
+func _restart_scan() -> void:
+	_start_scan_flow(_scan_from_room_list)
 
 func _show_entry(message := "") -> void:
-	_layout("房间采集", message)
+	var text := message if not message.is_empty() else _local_net_notice
+	_layout("房间采集", text)
+	_page = "entry"
 	if _checking:
 		_label("允许使用相机后，就可以开始拍摄房间。")
 		_button("检查相机权限", func(): enter(_config, _bridge, _sync), true)
 	elif _keychain and _bridge:
-		if message.is_empty():
+		if text.is_empty():
 			_label("在电脑上点「配对手机」显示二维码，手机扫码并核对6位短码，就能看到房间清单并开始拍摄。")
-		_button("扫码连接电脑", _start_scan_flow, true)
-		_button("手动粘贴配对资料", _show_setup)
-	elif message.is_empty():
+		_button("扫码连接电脑", func(): _start_scan_flow(false), true)
+	elif text.is_empty():
 		_label("此设备无法使用房间采集。")
 
-func _start_scan_flow() -> void:
+func _start_scan_flow(from_room_list := false) -> void:
+	_scan_from_room_list = from_room_list
 	_notice = ""
+	_progress_label = null
 	if _scanner == null:
-		_show_problem("无法使用扫码", "当前设备没有可用的扫码能力。\n请点「手动粘贴配对资料」继续，或返回重试。",
-			"重新检查", _start_scan_flow, false, true)
+		_show_problem("无法使用扫码", "当前设备没有可用的扫码能力，请返回后重试。",
+			"重新检查", _restart_scan, false)
 		return
-	var result: int = _scanner.start_scan()
+	var result: int = int(_scanner.start_scan())
 	match result:
 		0:
+			_page = "scan_camera"
 			_layout("扫码连接电脑", "请将电脑屏幕上「配对手机」显示的二维码放入取景框内。")
 		1006:
 			_show_permission_wait()
@@ -257,45 +339,53 @@ func _start_scan_flow() -> void:
 			_show_camera_denied()
 		1003:
 			_show_scan_unavailable()
+		1005:
+			_show_camera_failed()
 		_:
 			_show_scan_unavailable()
 
 func _show_permission_wait() -> void:
 	_layout("需要相机权限", "请在系统弹窗中允许 SmartHomePixel 使用相机，然后会自动打开扫码。")
-	_button("重新检查", _start_scan_flow, true)
-	_button("手动粘贴配对资料", _show_setup)
-	_button("返回", func(): _show_entry())
+	_page = "problem"
+	_button("重新检查", _restart_scan, true)
+	_button("返回", _back_to_source)
 
 func _show_camera_denied() -> void:
-	_layout("需要相机权限", "相机权限被拒绝，暂时不能扫码。\n请打开 iPhone 的「设置 > 隐私与安全性 > 相机」，找到 SmartHomePixel 并打开相机权限，然后返回这里点「重试扫码」。")
-	_button("重试扫码", _start_scan_flow, true)
-	_button("手动粘贴配对资料", _show_setup)
-	_button("返回", func(): _show_entry())
+	_show_problem("需要相机权限", "相机权限被拒绝，暂时不能扫码。\n请打开 iPhone 的「设置 > 隐私与安全性 > 相机」，找到 SmartHomePixel 并打开相机权限，然后返回这里点「重试扫码」。",
+		"重试扫码", _restart_scan, false)
 
 func _show_scan_unavailable() -> void:
-	_layout("相机扫码不可用", "当前设备无法启动相机扫码。\n可以点「手动粘贴配对资料」继续，或在真机上重试扫码。")
-	_button("重试扫码", _start_scan_flow, true)
-	_button("手动粘贴配对资料", _show_setup)
-	_button("返回", func(): _show_entry())
+	_show_problem("相机扫码不可用", "当前设备无法启动相机扫码，请返回后重试。",
+		"重试扫码", _restart_scan, false)
+
+func _show_camera_failed() -> void:
+	_show_problem("相机启动失败", "相机启动失败，可能被其他应用占用或暂时不可用。\n请关闭占用相机的应用后点「重试扫码」。",
+		"重试扫码", _restart_scan, false)
 
 func _show_qr_invalid() -> void:
 	_show_problem("二维码无效", "二维码无效：没有读到有效的配对资料。\n请重新扫描电脑上「配对手机」页面显示的二维码，不要扫描其他二维码。",
-		"重新扫码", _start_scan_flow, false, true)
+		"重新扫码", _restart_scan, false)
 
-func _show_qr_expired(back_action = null) -> void:
+func _show_qr_expired() -> void:
 	_show_problem("二维码已过期", "二维码已过期或已使用，无法继续连接。\n请在电脑上重新点「配对手机」生成新的二维码，然后重新扫码。",
-		"重新扫码", _start_scan_flow, false, true, back_action)
+		"重新扫码", _restart_scan, false)
+
+func _show_pair_again() -> void:
+	_show_problem("需要重新生成二维码", "电脑没有接受这个二维码，它可能已经使用过或正在配对中。\n请在电脑上重新点「配对手机」生成新的二维码，然后重新扫码。",
+		"重新扫码", _restart_scan, false)
 
 func _show_connect_problem(retry_action: Callable) -> void:
 	_show_problem("连不上电脑", "连不上电脑。\n请确认手机和电脑连接同一个 Wi-Fi、电脑端「配对手机」页面保持开启，然后点「重试连接」。",
-		"重试连接", retry_action, true, true)
+		"重试连接", retry_action, true)
 
 func _show_no_host() -> void:
-	_show_problem("还没有找到电脑", "还没有找到电脑。\n请确认手机和电脑连接同一个 Wi-Fi，并在 iPhone 的「设置 > 隐私与安全性 > 本地网络」中允许 SmartHomePixel 访问本地网络，然后点「重试查找」。",
-		"重试查找", _retry_scan_host, true, true)
+	var message := "还没有找到电脑。\n请确认手机和电脑连接同一个 Wi-Fi，并在 iPhone 的「设置 > 隐私与安全性 > 本地网络」中允许 SmartHomePixel 访问本地网络，然后点「重试查找」。"
+	if _peer_resolve_error != 0:
+		message = "找到了电脑，但解析电脑地址失败（错误码 %d）。\n请确认手机和电脑连接同一个 Wi-Fi，并在 iPhone 的「设置 > 隐私与安全性 > 本地网络」中允许 SmartHomePixel 访问本地网络，然后点「重试查找」。" % _peer_resolve_error
+	_show_problem("还没有找到电脑", message, "重试查找", _retry_scan_host, true)
 
 func _on_qr_cancelled() -> void:
-	_show_entry()
+	_back_to_source()
 
 func _on_qr_denied(_code: int) -> void:
 	_show_camera_denied()
@@ -303,6 +393,8 @@ func _on_qr_denied(_code: int) -> void:
 func _on_qr_error(code: int) -> void:
 	if code == 1004:
 		_show_qr_invalid()
+	elif code == 1005:
+		_show_camera_failed()
 	else:
 		_show_scan_unavailable()
 
@@ -319,12 +411,22 @@ func _valid_qr(qr: Dictionary) -> bool:
 	if port < 1 or port > 65535:
 		return false
 	var cert := str(qr.get("cert_der_b64", ""))
-	if cert.is_empty() or Pair.tls_options_from_qr(cert) == null:
+	if cert.is_empty() or Pair.tls_options_from_qr(cert, "localhost") == null:
 		return false
 	if Marshalls.base64_to_raw(str(qr.get("challenge", ""))).size() != 32:
 		return false
 	if str(qr.get("sid", "")).is_empty():
 		return false
+	return true
+
+func _valid_wrapped_roster(home_id: String, rooms: Dictionary) -> bool:
+	if home_id.is_empty() or rooms.is_empty():
+		return false
+	for id in rooms:
+		if not (id is String) or str(id).is_empty():
+			return false
+		if not (rooms[id] is String) or str(rooms[id]).strip_edges().is_empty():
+			return false
 	return true
 
 func _handle_scanned_payload(payload: String) -> void:
@@ -340,21 +442,20 @@ func _handle_scanned_payload(payload: String) -> void:
 	if not qr is Dictionary or not _valid_qr(qr):
 		_show_qr_invalid()
 		return
+	_pending_wrap = {}
+	_pending_payload_host = ""
 	if not wrap.is_empty():
+		var home_id := str(wrap.get("home_id", "")).strip_edges()
 		var wrapped_rooms: Variant = wrap.get("rooms", {})
-		if not wrapped_rooms is Dictionary:
+		if not wrapped_rooms is Dictionary or not _valid_wrapped_roster(home_id, wrapped_rooms):
 			_show_qr_invalid()
 			return
-		var probe := State.new()
-		if not probe.open(ROOT, str(wrap.get("home_id", "")), wrapped_rooms):
-			_show_qr_invalid()
-			return
+		_pending_wrap = wrap.duplicate(true)
+		_pending_payload_host = str(wrap.get("host", "")).strip_edges().trim_suffix(".")
 	_pending_qr = qr
-	_pending_wrap = wrap.duplicate(true)
-	_pending_payload_host = str(wrap.get("host", "")).strip_edges().trim_suffix(".")
 	await _connect_scanned_qr()
 
-func _wait_for_host(qr: Dictionary) -> String:
+func _wait_for_discovery(qr: Dictionary) -> String:
 	var host := _discovered_host(qr)
 	var waited := 0
 	while host.is_empty() and waited < 30:
@@ -364,255 +465,205 @@ func _wait_for_host(qr: Dictionary) -> String:
 	return host
 
 func _connect_scanned_qr() -> void:
+	_notice = ""
 	_layout("正在连接电脑", "已识别二维码，正在查找电脑…")
-	var host := await _wait_for_host(_pending_qr)
-	if host.is_empty() and not _pending_payload_host.is_empty():
-		host = _pending_payload_host
-	if host.is_empty():
+	_page = "connecting"
+	var discovered := _discovered_host(_pending_qr)
+	if discovered.is_empty() and _pending_payload_host.is_empty():
+		discovered = await _wait_for_discovery(_pending_qr)
+	var hosts: Array[String] = []
+	if not discovered.is_empty():
+		hosts.append(discovered)
+	if not _pending_payload_host.is_empty() and not hosts.has(_pending_payload_host):
+		hosts.append(_pending_payload_host)
+	if hosts.is_empty():
 		_show_no_host()
 		return
-	_pending_host = host
+	_pending_hosts = hosts
 	_pending_device = "iphone-" + Crypto.new().generate_random_bytes(8).hex_encode()
-	if not _client.configure(host, _pending_qr, _pending_device) or _client.pairing_code().is_empty():
+	if not _client.configure_hosts(hosts, _pending_qr, _pending_device) or _client.pairing_code().is_empty():
 		_show_qr_invalid()
 		return
 	_pending_code = _client.pairing_code()
 	await _start_pairing_scan()
 
+func _restart_discovery() -> void:
+	_peers.clear()
+	_peer_resolve_error = 0
+	if _bonjour:
+		_bonjour.stop_browse()
+		_bonjour.start_browse("_smarthome._tcp")
+
 func _retry_scan_host() -> void:
 	if _pending_qr.is_empty():
-		_start_scan_flow()
+		_restart_scan()
 		return
+	_restart_discovery()
 	await _connect_scanned_qr()
 
 func _start_pairing_scan() -> void:
-	_layout("正在连接电脑", "正在等待电脑确认…")
+	_show_connecting("正在等待电脑确认…")
 	var started := await _client.start_pairing()
 	if not started:
-		if _client.last_status == 403 or _client.last_error == "expired":
-			_show_qr_expired()
-		else:
-			_show_connect_problem(_retry_scan_pairing)
+		_handle_pair_start_error(_retry_scan_pairing)
 		return
-	_show_code_verify(_pending_code, "scan")
+	_show_code_verify(_pending_code)
 
 func _retry_scan_pairing() -> void:
-	if _pending_host.is_empty() or _pending_qr.is_empty():
-		_start_scan_flow()
+	if _pending_qr.is_empty() or _pending_hosts.is_empty():
+		_restart_scan()
 		return
-	_layout("正在连接电脑", "正在重试连接电脑…")
+	_client.reset_endpoints()
+	_show_connecting("正在重试连接电脑…")
 	var started := await _client.start_pairing()
 	if not started:
-		if _client.last_status == 403 or _client.last_error == "expired":
-			_show_qr_expired()
-		else:
-			_show_connect_problem(_retry_scan_pairing)
+		_handle_pair_start_error(_retry_scan_pairing)
 		return
-	_show_code_verify(_pending_code, "scan")
+	_show_code_verify(_pending_code)
 
-func _show_code_verify(code: String, mode: String) -> void:
-	_pairing_mode = mode
+func _handle_pair_start_error(retry_action: Callable) -> void:
+	if _client.last_status == 400 or _client.last_error == "pair_started":
+		_show_pair_again()
+	elif _client.last_status == 403 or _client.last_error == "expired":
+		_show_qr_expired()
+	else:
+		_show_connect_problem(retry_action)
+
+func _show_code_verify(code: String) -> void:
 	_pending_code = code
-	_layout("核对电脑短码", "请确认电脑屏幕上显示的 6 位短码与下面完全一致：")
+	var message := "请确认电脑屏幕上显示的 6 位短码与下面完全一致："
+	if not _notice.is_empty():
+		message += "\n\n" + _notice
+	_layout("核对电脑短码", message)
+	_page = "code"
 	var code_label := _label(code, 34)
 	code_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	code_label.add_theme_color_override("font_color", Style.ACCENT)
 	_button("短码一致", _confirm_short_code, true)
-	if mode == "scan":
-		_button("重新扫码", _start_scan_flow)
-		_button("返回", func(): _show_entry())
-	else:
-		_button("返回", _show_setup)
+	_button("重新扫码", _restart_scan)
+	_button("返回", _back_to_source)
 
 func _confirm_short_code() -> void:
 	if _busy:
 		return
 	_busy = true
-	_layout("正在连接电脑", "正在核对短码并连接电脑…")
+	_show_connecting("正在核对短码并连接电脑…")
 	var result: Dictionary = await _client.pair(_pending_code)
 	_busy = false
 	if result.is_empty():
+		var error: String = str(_client.last_error)
 		if _client.last_status == 403:
-			_show_problem("短码核对失败", "短码不一致或二维码已过期，连接被电脑拒绝。\n请重新扫码获取新的二维码，或重新粘贴配对资料后再试。",
-				"重新扫码", _start_scan_flow, false, true)
+			_show_problem("短码核对失败", "短码不一致，或二维码已过期/已使用，连接被电脑拒绝。\n请重新扫码获取新的二维码；如果电脑上的二维码还在，请在电脑上重新点「配对手机」生成新的二维码。",
+				"重新扫码", _restart_scan, false)
+		elif _client.last_status == 400:
+			_show_pair_again()
+		elif _client.last_status == 503:
+			_show_problem("电脑无法保存配对", "电脑端没能保存配对信息（%s）。\n请检查电脑端后重新点「配对手机」生成二维码，再重新扫码。" % error,
+				"重新扫码", _restart_scan, false)
 		else:
 			_show_problem("连不上电脑", "连接电脑时出错。\n请确认手机和电脑在同一个 Wi-Fi 且电脑端配对服务已开启，然后重试。",
-				"重试", _confirm_short_code, true, true)
+				"重试", _confirm_short_code, true)
 		return
-	if _pairing_mode == "manual":
-		var settings := _manual_settings.duplicate(true)
-		_save_connection(settings, str(result.token))
-	else:
-		await _fetch_homes_and_rooms(str(result.token))
+	var token := str(result.token)
+	if not _pending_wrap.is_empty():
+		var home_id := str(_pending_wrap.get("home_id", ""))
+		var rooms: Variant = _pending_wrap.get("rooms", {})
+		if home_id.is_empty() or not rooms is Dictionary or rooms.is_empty():
+			_show_qr_invalid()
+			return
+		var settings := {"home_id": home_id, "rooms": rooms.duplicate(true),
+			"host": _pending_hosts[0] if not _pending_hosts.is_empty() else "",
+			"hosts": _pending_hosts.duplicate(), "device": _pending_device,
+			"qr": {"port": int(_pending_qr.port), "cert_der_b64": str(_pending_qr.cert_der_b64), "pc_id": str(_pending_qr.pc_id)}}
+		_save_connection(settings, token)
+		return
+	await _fetch_homes_and_rooms(token)
 
 func _fetch_homes_and_rooms(token: String) -> void:
-	_layout("正在读取房间清单", "已连接电脑，正在读取家庭和房间信息…")
+	_show_connecting("已连接电脑，正在读取家庭信息…")
 	var homes: Dictionary = await _client.fetch_homes()
 	if homes.is_empty():
-		_show_problem("读取房间清单失败", "配对成功，但没读到电脑上的家庭信息。\n请确认电脑上已发布地图，然后点「重试读取」。",
-			"重试读取", _fetch_homes_and_rooms.bind(token), true, true)
-		return
-	var wrap_home := str(_pending_wrap.get("home_id", ""))
-	var wrap_rooms: Variant = _pending_wrap.get("rooms", {})
-	if not wrap_home.is_empty() and wrap_rooms is Dictionary and not wrap_rooms.is_empty() and homes.has(wrap_home):
-		var api_rooms: Dictionary = await _client.fetch_rooms(wrap_home)
-		var chosen_rooms: Dictionary = api_rooms if not api_rooms.is_empty() else wrap_rooms
-		var wrapped_settings := {"home_id": wrap_home, "rooms": wrap_rooms.duplicate(true), "host": _pending_host,
-			"device": _pending_device, "qr": {"port": int(_pending_qr.port),
-				"cert_der_b64": str(_pending_qr.cert_der_b64), "pc_id": str(_pending_qr.pc_id)}}
-		wrapped_settings.rooms = chosen_rooms.duplicate(true)
-		_save_connection(wrapped_settings, token)
+		_show_problem("读取家庭信息失败", "配对成功，但没读到电脑上的家庭信息。\n请确认电脑已开机且在同一 Wi-Fi，然后点「重试读取」。",
+			"重试读取", _fetch_homes_and_rooms.bind(token), true)
 		return
 	var ids := homes.keys()
 	if ids.size() == 1:
 		await _fetch_rooms_for_home(str(ids[0]), token)
 		return
-	_layout("选择家庭", "电脑上有多个家庭，请选择要采集的家庭：")
+	_layout("正在读取家庭信息", "电脑上有多个家庭，正在读取家庭名称…")
+	_page = "loading"
+	var names := {}
 	for id in ids:
-		_button(str(id), _fetch_rooms_for_home.bind(str(id), token), true)
+		var meta: Dictionary = await _client.fetch_home_meta(str(id))
+		names[str(id)] = str(meta.get("name", "")).strip_edges()
+	_layout("选择家庭", "电脑上有多个家庭，请选择要采集的家庭：")
+	_page = "select_home"
+	for id in ids:
+		var label := str(names.get(str(id), ""))
+		if label.is_empty():
+			label = "未命名家庭"
+		_button(label, _fetch_rooms_for_home.bind(str(id), token), true)
 	_button("重新读取", _fetch_homes_and_rooms.bind(token))
-	_button("返回", func(): _show_entry())
+	_button("返回", _back_to_source)
 
 func _fetch_rooms_for_home(home_id: String, token: String) -> void:
-	_layout("正在读取房间清单", "已连接电脑，正在读取房间清单…")
+	_show_connecting("已连接电脑，正在读取房间清单…")
 	var rooms: Dictionary = await _client.fetch_rooms(home_id)
 	if rooms.is_empty():
 		_show_problem("没有读到房间", "配对成功，但没有读到可采集的房间。\n请先在电脑上完成地图编辑并发布地图，然后点「重试读取」。",
-			"重试读取", _fetch_rooms_for_home.bind(home_id, token), true, true)
+			"重试读取", _fetch_rooms_for_home.bind(home_id, token), true)
 		return
-	var settings := {"home_id": home_id, "rooms": rooms, "host": _pending_host, "device": _pending_device,
+	var settings := {"home_id": home_id, "rooms": rooms,
+		"host": _pending_hosts[0] if not _pending_hosts.is_empty() else "",
+		"hosts": _pending_hosts.duplicate(), "device": _pending_device,
 		"qr": {"port": int(_pending_qr.port), "cert_der_b64": str(_pending_qr.cert_der_b64), "pc_id": str(_pending_qr.pc_id)}}
 	_save_connection(settings, token)
 
-func _save_connection(settings: Dictionary, token: String) -> void:
-	var account := str(settings.get("device", ""))
-	if _keychain == null or _keychain.set_secret(SERVICE, account, token) != 0:
-		_show_problem("无法保存配对", "无法把配对信息保存到本机安全存储，请重试。",
-			"重试保存", _save_connection.bind(settings, token), true, true)
-		return
+func _write_settings(settings: Dictionary) -> bool:
 	var temporary := SETTINGS + ".tmp"
 	var file := FileAccess.open(temporary, FileAccess.WRITE)
 	if file == null:
-		_keychain.delete_secret(SERVICE, account)
-		_show_problem("无法保存设置", "无法保存电脑连接设置，请检查存储空间后重试。",
-			"重试保存", _save_connection.bind(settings, token), true, true)
-		return
+		return false
 	file.store_string(JSON.stringify(settings))
 	file.flush()
 	var outcome := file.get_error()
 	file.close()
-	if outcome != OK or DirAccess.rename_absolute(temporary, SETTINGS) != OK:
-		_keychain.delete_secret(SERVICE, account)
-		_show_problem("无法保存设置", "无法保存电脑连接设置，请检查存储空间后重试。",
-			"重试保存", _save_connection.bind(settings, token), true, true)
-		return
+	return outcome == OK and DirAccess.rename_absolute(temporary, SETTINGS) == OK
+
+func _show_keychain_failure(settings: Dictionary, token: String, code: int) -> void:
+	_layout("无法保存配对信息", "配对已经成功，但无法把配对信息保存到系统钥匙串（错误码 %d）。\n可以点「本次先用，不保存」继续使用当前配对，但下次打开应用需要重新扫码配对。\n如果这是重新签名的安装包或刚重装应用，系统可能暂时拒绝访问钥匙串，请确认安装包签名有效（重新签名安装）后重试，或重启手机后再试。" % code)
+	_page = "keychain_failure"
+	_button("本次先用，不保存", func(): _continue_without_keychain(settings), true)
+	_button("重试保存", _save_connection.bind(settings, token))
+	_button("重新扫码", _restart_scan)
+	_button("返回", _back_to_source)
+
+func _continue_without_keychain(settings: Dictionary) -> void:
 	_notice = ""
+	_local_net_notice = ""
+	_connection_notice = ""
+	_connection_failed = false
 	enter(settings, _bridge, _client)
 
-func _show_setup() -> void:
-	_layout("连接电脑", _notice)
-	_label("备用方式：填写电脑地址并粘贴配对资料，再点「核对短码」。")
-	_setup_host = LineEdit.new()
-	_setup_host.placeholder_text = "电脑地址（扫码会自动发现，可留空）"
-	_setup_host.custom_minimum_size.y = 48
-	_setup_host.text = _setup_host_text
-	_content.add_child(_setup_host)
-	_setup_payload = TextEdit.new()
-	_setup_payload.placeholder_text = "粘贴电脑配对资料和房间清单"
-	_setup_payload.text = _setup_payload_text
-	_content.add_child(_setup_payload)
-	_setup_error = _label("", 14)
-	_setup_error.add_theme_color_override("font_color", Style.ACCENT)
-	_setup_error.visible = false
-	_update_input_heights()
-	_button("核对短码", _prepare_pairing, true)
-	_button("返回", func(): _show_entry())
-
-func _setup_message(message: String) -> void:
-	if is_instance_valid(_setup_error):
-		_setup_error.text = message
-		_setup_error.visible = not message.is_empty()
-	else:
-		_notice = message
-		_show_setup()
-
-func _prepare_pairing() -> void:
-	if _busy:
+func _save_connection(settings: Dictionary, token: String) -> void:
+	var account := str(settings.get("device", ""))
+	var code := -34018
+	if _keychain != null:
+		code = int(_keychain.set_secret(SERVICE, account, token))
+	if code != 0:
+		_show_keychain_failure(settings, token, code)
 		return
-	_setup_host_text = _setup_host.text.strip_edges() if is_instance_valid(_setup_host) else _setup_host_text
-	_setup_payload_text = _setup_payload.text.strip_edges() if is_instance_valid(_setup_payload) else _setup_payload_text
-	var host := _setup_host_text
-	var text := _setup_payload_text
-	if text.is_empty():
-		_setup_message("请先粘贴电脑配对资料，再点「核对短码」。")
+	if not _write_settings(settings):
+		if _keychain != null:
+			_keychain.delete_secret(SERVICE, account)
+		_show_problem("无法保存设置", "无法保存电脑连接设置，请检查存储空间后重试。",
+			"重试保存", _save_connection.bind(settings, token), false)
 		return
-	var data: Variant = _parse_json(text)
-	if not data is Dictionary or not data.get("qr") is Dictionary or not data.get("rooms") is Dictionary or not data.get("home_id") is String:
-		_setup_message("配对资料格式不对，请确认粘贴的是电脑端完整的配对资料。")
-		return
-	var qr: Dictionary = data.qr
-	if not _valid_qr(qr):
-		_setup_message("配对资料里的二维码信息无效或不完整，请重新获取电脑配对资料。")
-		return
-	var probe := State.new()
-	if not probe.open(ROOT, str(data.get("home_id", "")), data.rooms):
-		_setup_message("配对资料里的家庭或房间清单有误，请重新获取电脑配对资料。")
-		return
-	if host.is_empty():
-		host = _discovered_host(qr)
-		var waited := 0
-		while host.is_empty() and waited < 20:
-			await get_tree().create_timer(0.1).timeout
-			host = _discovered_host(qr)
-			waited += 1
-	if host.is_empty():
-		host = str(data.get("host", "")).strip_edges().trim_suffix(".")
-	if host.is_empty():
-		_setup_message("还没有找到电脑：请填写电脑地址，或确认手机和电脑在同一 Wi-Fi 并允许本地网络访问。")
-		return
-	var device := "iphone-" + Crypto.new().generate_random_bytes(8).hex_encode()
-	if not _client.configure(host, qr, device) or _client.pairing_code().is_empty():
-		_setup_message("电脑地址或配对资料有误，请检查后重试。")
-		return
-	_setup_message("")
 	_notice = ""
-	_pending_qr = qr
-	_pending_host = host
-	_pending_device = device
-	_pending_code = _client.pairing_code()
-	_manual_settings = {"home_id": str(data.home_id), "rooms": data.rooms, "host": host, "device": device,
-		"qr": {"port": int(qr.port), "cert_der_b64": str(qr.cert_der_b64), "pc_id": str(qr.pc_id)}}
-	_busy = true
-	_layout("正在连接电脑", "正在连接电脑并开始配对…")
-	var started := await _client.start_pairing()
-	_busy = false
-	if not started:
-		if _client.last_status == 403 or _client.last_error == "expired":
-			_show_problem("二维码已过期", "二维码已过期或已使用，无法继续连接。\n请在电脑上重新生成配对资料后再试。",
-				"重新扫码", _start_scan_flow, false, false, _show_setup)
-		else:
-			_show_problem("连不上电脑", "连不上电脑。\n请确认电脑地址正确、手机和电脑连接同一个 Wi-Fi 且电脑端配对服务已开启，然后点「重试连接」。",
-				"重试连接", _retry_manual_pairing, false, false, _show_setup)
-		return
-	_show_code_verify(_pending_code, "manual")
-
-func _retry_manual_pairing() -> void:
-	if _busy or _pending_host.is_empty():
-		_show_setup()
-		return
-	_busy = true
-	_layout("正在连接电脑", "正在重试连接电脑…")
-	var started := await _client.start_pairing()
-	_busy = false
-	if not started:
-		if _client.last_status == 403 or _client.last_error == "expired":
-			_show_problem("二维码已过期", "二维码已过期或已使用，无法继续连接。\n请在电脑上重新生成配对资料后再试。",
-				"重新扫码", _start_scan_flow, false, false, _show_setup)
-		else:
-			_show_problem("连不上电脑", "连不上电脑。\n请确认电脑地址正确、手机和电脑连接同一个 Wi-Fi 且电脑端配对服务已开启，然后点「重试连接」。",
-				"重试连接", _retry_manual_pairing, false, false, _show_setup)
-		return
-	_show_code_verify(_pending_code, "manual")
+	_local_net_notice = ""
+	_connection_notice = ""
+	_connection_failed = false
+	enter(settings, _bridge, _client)
 
 func _parse_json(text: String) -> Variant:
 	var parser := JSON.new()
@@ -621,15 +672,64 @@ func _parse_json(text: String) -> Variant:
 	return parser.data
 
 func _restore(saved: Dictionary) -> bool:
+	var hosts: Array[String] = []
+	if saved.get("hosts") is Array:
+		for host in saved.hosts:
+			hosts.append(str(host))
+	elif not str(saved.get("host", "")).is_empty():
+		hosts.append(str(saved.host))
 	var secret: Dictionary = _keychain.get_secret(SERVICE, str(saved.get("device", "")))
-	return secret.get("ok", false) and _client.configure(str(saved.get("host", "")), saved.get("qr", {}),
+	return secret.get("ok", false) and _client.configure_hosts(hosts, saved.get("qr", {}),
 		str(saved.get("device", ""))) and _client.restore_token(str(secret.get("value", "")))
+
+func _check_saved_connection() -> void:
+	if _client._token.size() != 32 or state.stage != State.Stage.ROOM_LIST:
+		return
+	_connection_checking = true
+	var ok: bool = await _client.check_connection()
+	_connection_checking = false
+	if ok:
+		_connection_failed = false
+		_connection_notice = ""
+		if _page == "room_list":
+			_render()
+	else:
+		_connection_failed = true
+		_connection_notice = "暂时没连上电脑：请确认电脑已开机、与手机连接同一个 Wi-Fi，然后点「重试连接」。"
+		if state.stage == State.Stage.ROOM_LIST:
+			_render()
+
+func _retry_saved_connection() -> void:
+	if _connection_checking:
+		return
+	_connection_checking = true
+	_connection_failed = false
+	_connection_notice = "正在重新连接电脑…"
+	if state.stage == State.Stage.ROOM_LIST:
+		_render()
+	_client.reset_endpoints()
+	var ok: bool = await _client.check_connection()
+	_connection_checking = false
+	if ok:
+		_connection_failed = false
+		_connection_notice = ""
+		_notice = ""
+	else:
+		_connection_failed = true
+		_connection_notice = "仍然没连上电脑：请确认电脑已开机、与手机连接同一个 Wi-Fi，然后点「重试连接」。"
+	if state.stage == State.Stage.ROOM_LIST:
+		_render()
 
 func _peer_found(id: String, _name: String, host: String, port: int, txt: Dictionary) -> void:
 	if port == 0 and txt.get("proto") == "https-tls" and _bonjour:
 		_bonjour.resolve_peer(id)
 	elif port > 0 and txt.get("proto") == "https-tls":
 		_peers[id] = {"host": host.trim_suffix("."), "port": port, "txt": txt}
+		_peer_resolve_error = 0
+
+func _peer_resolve_failed(id: String, code: int) -> void:
+	_peers.erase(id)
+	_peer_resolve_error = code
 
 func _discovered_host(qr: Dictionary) -> String:
 	var cert := Marshalls.base64_to_raw(str(qr.get("cert_der_b64", "")))
@@ -640,39 +740,61 @@ func _discovered_host(qr: Dictionary) -> String:
 	return ""
 
 func _local_net_denied(_code: int) -> void:
-	_notice = "请在 iPhone 的「设置 > 隐私与安全性 > 本地网络」中允许 SmartHomePixel 访问本地网络，然后重试。"
-	if state.stage == State.Stage.ROOM_LIST and not state.rooms.is_empty():
+	_notice = "本地网络权限被拒绝，请在 iPhone 的「设置 > 隐私与安全性 > 本地网络」中允许 SmartHomePixel 访问本地网络，然后重试。"
+	_local_net_notice = _notice
+	if _page == "code" and not _pending_code.is_empty():
+		_show_code_verify(_pending_code)
+	elif state.stage == State.Stage.ROOM_LIST and not state.rooms.is_empty():
+		_connection_failed = true
+		_connection_notice = _notice
 		_render()
-	elif not _busy:
+	elif _page in ["connecting", "scan_camera", "scanning", "problem", "keychain_failure", "loading", "select_home"]:
+		return
+	else:
 		_show_entry(_notice)
 
 func _render() -> void:
 	match state.stage:
 		State.Stage.ROOM_LIST:
 			_layout("房间清单", _notice)
+			_page = "room_list"
+			_scroll_top()
+			if _connection_checking:
+				var checking := _label("正在连接电脑…", 14)
+				checking.add_theme_color_override("font_color", Style.ACCENT)
+			elif _connection_failed and not _connection_notice.is_empty():
+				var warning := _label(_connection_notice, 14)
+				warning.add_theme_color_override("font_color", Style.ACCENT)
+				_button("重试连接", _retry_saved_connection, true)
 			_label("已拍好 %d / %d 间" % [state.completed_count(), state.rooms.size()])
 			for id in state.rooms:
 				var row := HBoxContainer.new()
+				row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				row.size_flags_horizontal = SIZE_EXPAND_FILL
 				_content.add_child(row)
 				var progress := state.room_status(id)
 				_label(state.rooms[id], 15, row)
 				_label(progress, 12, row)
 				if progress != "已拍好":
 					_button("拍摄" if progress == "未拍" else "继续采集", _start.bind(id), true, row)
-			if _keychain:
-				_button("连接电脑", _show_setup)
+			if _bridge:
+				_button("连接电脑", func(): _start_scan_flow(true))
 		State.Stage.SCANNING:
 			_layout(state.rooms[state.room_id])
+			_page = "scanning"
 			_status = _label("")
 			_complete = _button("完成", _finish, true)
 			_button("暂停", _pause)
 			_refresh_scan()
 		State.Stage.EXPORTING:
 			_layout(state.rooms[state.room_id], "正在保存房间")
+			_page = "exporting"
 		State.Stage.UPLOADING:
 			_layout(state.rooms[state.room_id], "正在上传到电脑")
+			_page = "uploading"
 		State.Stage.PREVIEW_CONFIRM:
 			_layout(state.rooms[state.room_id], _notice)
+			_page = "preview"
 			var preview := Preview.new()
 			preview.custom_minimum_size.y = 180
 			preview.walls = state.geometry.get("walls", [])
@@ -681,6 +803,13 @@ func _render() -> void:
 			_button("补拍", _start.bind(state.room_id))
 		State.Stage.ALL_DONE:
 			_layout("全部拍好了，去电脑上核对")
+			_page = "all_done"
+			_button("返回房间清单", _back_to_room_list, true)
+
+func _back_to_room_list() -> void:
+	state.stage = State.Stage.ROOM_LIST
+	_notice = ""
+	_render()
 
 func _start(id: String) -> void:
 	if not state.start_room(id):

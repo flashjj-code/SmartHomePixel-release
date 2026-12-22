@@ -75,6 +75,10 @@ func _ready():
 	if phone:
 		var capture := Capture.new()
 		capture.name = "Capture"
+		if OS.get_environment("SMARTHOME_UI_SMOKE_SUPPORTED") == "1":
+			capture._bridge = load("res://tests/ui/phone/smoke_bridge.gd").new()
+		if OS.get_environment("SMARTHOME_UI_SMOKE_KEYCHAIN") == "1":
+			capture._keychain = load("res://tests/ui/phone/smoke_keychain.gd").new()
 		add_child(capture)
 	if not OS.get_environment("SMARTHOME_UI_SMOKE").is_empty():
 		add_child(load("res://tests/ui/phone/ios_smoke.gd").new())

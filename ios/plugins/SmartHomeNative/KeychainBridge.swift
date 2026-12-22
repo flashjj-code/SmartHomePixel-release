@@ -20,12 +20,13 @@ public final class KeychainBridge: NSObject {
         ]
         let status = SecItemUpdate(match as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess { return 0 }
-        guard status == errSecItemNotFound else { return 2002 }
+        guard status == errSecItemNotFound else { return Int(status) }
         let inserted = SecItemAdd(match.merging(attributes) { _, new in new } as CFDictionary, nil)
         if inserted == errSecDuplicateItem {
-            return SecItemUpdate(match as CFDictionary, attributes as CFDictionary) == errSecSuccess ? 0 : 2002
+            let updated = SecItemUpdate(match as CFDictionary, attributes as CFDictionary)
+            return updated == errSecSuccess ? 0 : Int(updated)
         }
-        return inserted == errSecSuccess ? 0 : 2002
+        return inserted == errSecSuccess ? 0 : Int(inserted)
     }
 
     @objc(getSecret:account:)

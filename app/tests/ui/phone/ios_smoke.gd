@@ -1,36 +1,17 @@
 extends Node
 
-const Pair = preload("res://core/sync/lan_pairing.gd")
 const OUT := "user://ui-smoke"
 const FIX := "user://ui-fixture"
+const ROOT := "user://capture_queue"
+const SETTINGS := "user://capture_connection.json"
 
-class FixtureBridge extends RefCounted:
-	signal scan_stage_changed(room, code, walls, openings, closed)
-	signal scan_interrupted(room, code)
-	signal room_exported(room, json_path, mp4_path)
-	signal capability_changed(code)
-	func check_capability() -> Dictionary:
-		return {"supported": true, "code": 0}
-	func start_room_scan(_home: String, id: String, _share: bool) -> int:
-		scan_stage_changed.emit(id, 3, 4, 1, true)
-		return 0
-	func pause_and_abort_room() -> int:
-		return 0
-	func finish_room_scan() -> Dictionary:
-		return {"code": 0}
-	func build_merged_structure(_ids: Array) -> Dictionary:
-		return {"code": 1004}
-
-class FixtureKeychain extends RefCounted:
-	var data := {}
-	func set_secret(_service: String, account: String, value: String) -> int:
-		data[account] = value
-		return 0
-	func get_secret(_service: String, account: String) -> Dictionary:
-		return {"ok": data.has(account), "value": str(data.get(account, "")), "err_code": 0 if data.has(account) else 2001}
-	func delete_secret(_service: String, account: String) -> int:
-		data.erase(account)
-		return 0
+class StubClient extends Node:
+	func fetch_homes() -> Dictionary:
+		return {"h1": 1, "h2": 1}
+	func fetch_home_meta(id: String) -> Dictionary:
+		return {"name": "一号家庭" if id == "h1" else "二号家庭", "rooms": {"living": "客厅"}}
+	func fetch_rooms(_id: String) -> Dictionary:
+		return {"living": "客厅"}
 
 var lines := PackedStringArray()
 var errors: Array[String] = []
@@ -65,6 +46,16 @@ func _wait_until(cond: Callable, ms: int) -> bool:
 			return true
 	return false
 
+func _wait_button(text: String, ms: int) -> Button:
+	var end := Time.get_ticks_msec() + ms
+	while Time.get_ticks_msec() < end:
+		await get_tree().process_frame
+		var button := find_button(text)
+		if button != null:
+			await _frames(2)
+			return button
+	return null
+
 func _run() -> void:
 	await _frames(3)
 	var main := get_parent()
@@ -79,7 +70,7 @@ func _run() -> void:
 	_log("tag=" + tag)
 	_log("prefix=" + _prefix)
 	_log("os=" + OS.get_name() + " mobile=" + str(OS.has_feature("mobile")))
-	_log("window=" + str(get_window().size) + " visible=" + str(get_viewport().get_visible_rect().size) + " content_scale=" + str(get_window().content_scale_size) + " scale_factor=" + str(get_window().content_scale_factor))
+	_log("window=" + str(get_window().size) + " visible=" + str(get_viewport().get_visible_rect().size) + " content_scale=" + str(get_window().content_scale_size))
 	_log("screen=" + str(DisplayServer.screen_get_size()) + " safe=" + str(DisplayServer.get_display_safe_area()))
 	if capture == null:
 		_fail("Capture node missing")
@@ -94,14 +85,6 @@ func _run() -> void:
 				_fail("native singleton missing: " + id)
 		if capture._bridge == null or capture._keychain == null or capture._scanner == null:
 			_fail("native bridges not attached to capture UI")
-	if capture._keychain is Object:
-		var probe_code := int(capture._keychain.set_secret("smoke.probe", "probe", "1"))
-		var probe_read: Dictionary = capture._keychain.get_secret("smoke.probe", "probe")
-		capture._keychain.delete_secret("smoke.probe", "probe")
-		_log("keychain_probe=" + str(probe_code) + " read_ok=" + str(probe_read.get("ok", false)))
-		if probe_code != 0 or not bool(probe_read.get("ok", false)):
-			_log("keychain_substituted=true")
-			capture._keychain = FixtureKeychain.new()
 	var font: Font = capture.theme.default_font if capture.theme != null else null
 	var font_has_cjk := font != null and font.has_char("房".unicode_at(0))
 	var font_is_sans := font is Resource and font.resource_path.ends_with("NotoSansSC-Regular.otf")
@@ -134,6 +117,15 @@ func _run() -> void:
 	if mode == "unsupported":
 		await _run_unsupported()
 		return
+	if mode == "restore_pair":
+		await _run_restore_pair()
+		return
+	if mode == "restore_online":
+		await _run_restore_online()
+		return
+	if mode == "restore_offline":
+		await _run_restore_offline()
+		return
 	await _run_walkthrough()
 
 func _run_unsupported() -> void:
@@ -143,275 +135,441 @@ func _run_unsupported() -> void:
 	var capability: Dictionary = capture._bridge.check_capability()
 	var code := int(capability.get("code", -1))
 	_log("capability_code=" + str(code))
-	_log("capability_raw=" + str(capability))
 	if code != 1001:
 		_fail("expected unsupported code 1001, got " + str(code))
 	inspect("unsupported")
 	check_safe("unsupported")
 	check_label(find_label_contains("没有激光雷达"), 15, "unsupported_message")
 	check_button(find_button("扫码连接电脑"), "unsupported_scan_button")
-	check_button(find_button("手动粘贴配对资料"), "unsupported_manual_button")
-	await shot("16-unsupported.png", "unsupported")
+	if "手动粘贴" in _visible_text():
+		_fail("unsupported page still shows manual paste text")
+	await shot("17-unsupported.png", "unsupported")
 	if find_label_contains("没有激光雷达") != null:
 		_log("ok_unsupported_message=true")
 	finish()
 
-func _run_walkthrough() -> void:
-	if not (capture._bridge is Object) or not (capture._sync is Node):
-		_fail("native bridge missing")
+func _run_restore_pair() -> void:
+	_log("restore_pair keychain_fixture=" + str(capture._keychain != null) + " bridge_supported=" + str(capture._bridge != null))
+	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
+	await _scan_image("qr_restore.png")
+	var code_button := await _wait_button("短码一致", 15000)
+	if code_button == null:
+		_fail("restore_pair did not reach short-code page")
 		finish()
 		return
-	# 1) Portrait entry.
+	_log("restore_short_code=" + _code_text())
+	await _frames(2)
+	await tap(code_button)
+	var list_ready := await _wait_until(func(): return find_label("房间清单") != null, 12000)
+	if not list_ready:
+		_fail("restore_pair did not save token and reach room list")
+		finish()
+		return
+	await _frames(3)
+	var room_count := _count_room_labels()
+	_log("restore_pair_rooms=" + str(room_count) + " settings_exists=" + str(FileAccess.file_exists(SETTINGS)))
+	if room_count != 15:
+		_fail("restore_pair room count " + str(room_count))
+	if not FileAccess.file_exists(SETTINGS):
+		_fail("restore_pair settings not saved")
+	inspect("restore_pair")
+	check_safe("restore_pair")
+	await shot("restore-pair-room-list.png", "restore_pair")
+	if room_count == 15 and FileAccess.file_exists(SETTINGS):
+		_log("ok_restore_pair=true")
+	finish()
+
+func _run_restore_online() -> void:
+	var list_ready := await _wait_until(func(): return find_label("房间清单") != null, 8000)
+	var rooms := _count_room_labels()
+	var done := await _wait_until(func(): return not capture._connection_checking, 12000)
+	await _frames(3)
+	var offline_text := find_label_contains("暂时没连上电脑") != null
+	_log("restore_online list=" + str(list_ready) + " rooms=" + str(rooms) + " check_done=" + str(done) + " failed=" + str(capture._connection_failed) + " offline_text=" + str(offline_text) + " token=" + str(capture._client._token.size() == 32))
+	if not list_ready or rooms != 15 or not done or capture._connection_failed or offline_text or capture._client._token.size() != 32:
+		_fail("restore_online did not restore 15-room list with online PC")
+	inspect("restore_online")
+	check_safe("restore_online")
+	await shot("restore-online-room-list.png", "restore_online")
+	if not offline_text and rooms == 15:
+		_log("ok_restore_online=true")
+	finish()
+
+func _run_restore_offline() -> void:
+	var list_ready := await _wait_until(func(): return find_label("房间清单") != null, 8000)
+	var rooms := _count_room_labels()
+	await _wait_until(func(): return not capture._connection_checking and capture._connection_failed, 15000)
+	await _frames(3)
+	var notice := find_label_contains("暂时没连上电脑") != null
+	var retry := find_button("重试连接")
+	var entry_visible := find_button("扫码连接电脑") != null
+	log_line_extra("restore_offline", "list=%s rooms=%d failed=%s notice=%s retry=%s entry=%s" % [str(list_ready), rooms, str(capture._connection_failed), str(notice), str(retry != null), str(entry_visible)])
+	inspect("restore_offline")
+	check_safe("restore_offline")
+	await shot("restore-offline-room-list.png", "restore_offline")
+	var ok := list_ready and rooms == 15 and notice and retry != null and not entry_visible
+	if not ok:
+		_fail("restore_offline did not keep room list with retry")
+	if retry != null:
+		await tap(retry)
+		var retry_done := await _wait_until(func(): return not capture._connection_checking, 10000)
+		var still_ok: bool = capture._connection_failed and find_label("房间清单") != null and _count_room_labels() == 15 and find_button("重试连接") != null and find_button("扫码连接电脑") == null
+		_log("restore_offline_retry_done=" + str(retry_done) + " still_room_list=" + str(still_ok))
+		if not still_ok:
+			_fail("restore_offline retry lost room list")
+		else:
+			ok = true
+	if ok:
+		_log("ok_restore_offline=true")
+	finish()
+
+func log_line_extra(stage: String, message: String) -> void:
+	_log("detail_" + stage + "=" + message)
+
+func _count_room_labels() -> int:
+	var count := 0
+	for i in range(1, 16):
+		if find_label("房间%02d" % i) != null:
+			count += 1
+	return count
+
+func _run_walkthrough() -> void:
+	if capture._scanner == null:
+		_fail("scanner singleton missing")
+		finish()
+		return
+	# 1) Entry portrait + landscape (scan-only entry, no manual paste).
 	check_entry_screen("entry")
 	await shot("01-entry.png", "entry")
-	# 2) Landscape entry + setup layout.
 	if not await _rotate(true):
 		_fail("could not rotate to landscape")
 	check_entry_screen("landscape_entry")
 	await shot("02-landscape-entry.png", "landscape_entry")
-	var manual_button := find_button("手动粘贴配对资料")
-	if manual_button == null:
-		_fail("manual fallback button missing in landscape")
-	else:
-		await tap(manual_button)
-		await _frames(3)
-		check_setup_screen("landscape_setup")
-		await shot("03-landscape-setup.png", "landscape_setup")
-		var back := find_button("返回")
-		if back != null:
-			await tap(back)
-			await _frames(3)
 	if not await _rotate(false):
 		_fail("could not rotate back to portrait")
 	check_entry_screen("entry_after_rotate")
-	# 3) Denied camera page via real native scanner.
-	var scan_button := find_button("扫码连接电脑")
-	if scan_button == null:
-		_fail("scan primary button missing")
-		finish()
-		return
-	await tap(scan_button)
-	await _frames(4)
+	# 2) Camera denied page (real native startScan returns 1002).
+	await _tap_button("扫码连接电脑")
+	var denied_ready := await _wait_until(func(): return find_label("需要相机权限") != null, 4000)
 	check_label(find_label_contains("相机权限被拒绝"), 15, "camera_denied_message")
 	check_label(find_label_contains("设置 > 隐私与安全性 > 相机"), 15, "camera_denied_guide")
 	check_button(find_button("重试扫码"), "camera_denied_retry")
-	check_button(find_button("手动粘贴配对资料"), "camera_denied_manual")
 	check_button(find_button("返回"), "camera_denied_back")
+	if "手动粘贴" in _visible_text():
+		_fail("camera denied page still shows manual paste text")
 	inspect("camera_denied")
 	check_safe("camera_denied")
-	await shot("04-camera-denied.png", "camera_denied")
-	if find_label_contains("设置 > 隐私与安全性 > 相机") != null:
+	await shot("03-camera-denied.png", "camera_denied")
+	if denied_ready and find_label_contains("设置 > 隐私与安全性 > 相机") != null:
 		_log("ok_camera_denied=true")
-	var retry_scan := find_button("重试扫码")
-	if retry_scan != null:
-		await tap(retry_scan)
-		await _frames(4)
-		if find_label_contains("设置 > 隐私与安全性 > 相机") == null:
-			_fail("retry scan did not stay on denied guidance")
-	var manual_from_denied := find_button("手动粘贴配对资料")
-	if manual_from_denied == null:
-		_fail("manual button missing from denied page")
-		finish()
-		return
-	await tap(manual_from_denied)
-	await _frames(3)
-	# 4) Manual page: empty and wrong short-code click.
-	check_setup_screen("setup")
-	var pair_button := find_button("核对短码")
-	if pair_button == null:
-		_fail("manual pair button missing")
-		finish()
-		return
-	await tap(pair_button)
-	await _frames(2)
-	check_label(find_label_contains("请先粘贴电脑配对资料"), 14, "setup_empty_message")
-	await shot("05-setup-empty.png", "setup_empty")
-	var texts := capture.find_children("*", "TextEdit", true, false)
-	if texts.is_empty():
-		_fail("manual payload TextEdit missing")
-	else:
-		texts[0].text = "这不是有效的配对资料"
-		await _frames(2)
-		await tap(pair_button)
-		await _frames(2)
-		check_label(find_label_contains("配对资料格式不对"), 14, "setup_wrong_message")
-		await shot("06-setup-wrong.png", "setup_wrong")
-	var back_setup := find_button("返回")
-	if back_setup != null:
-		await tap(back_setup)
-		await _frames(3)
-	check_entry_screen("entry_after_setup")
-	# 5) Fixture peers for mock PC (Bonjour discovery itself is substituted in simulator smoke).
-	var ready_a := _read_fixture_json("readyA.json")
-	var ready_c := _read_fixture_json("readyC.json")
-	if ready_a.is_empty() or ready_c.is_empty():
-		_fail("mock PC ready fixtures missing")
-		finish()
-		return
-	_add_peer("a", ready_a, "127.0.0.1", int(ready_a.get("port", 0)))
-	_add_peer("c", ready_c, "127.0.0.1", int(ready_c.get("port", 0)))
-	_add_peer("closed", ready_a, "127.0.0.1", 48299)
-	# 6) Invalid QR payload decoded by native image scanner.
+	await _tap_button("返回")
+	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
+	# 3) Invalid QR.
 	await _scan_image("qr-invalid.png")
-	await _wait_until(func(): return find_label_contains("二维码无效") != null, 3000)
+	await _wait_until(func(): return find_label_contains("二维码无效") != null, 4000)
 	check_label(find_label_contains("二维码无效"), 15, "qr_invalid_message")
-	check_button(find_button("重新扫码"), "qr_invalid_retry")
-	check_button(find_button("手动粘贴配对资料"), "qr_invalid_manual")
-	check_button(find_button("返回"), "qr_invalid_back")
+	if "手动粘贴" in _visible_text():
+		_fail("qr invalid page still shows manual paste text")
 	inspect("qr_invalid")
 	check_safe("qr_invalid")
-	await shot("07-qr-invalid.png", "qr_invalid")
+	await shot("04-qr-invalid.png", "qr_invalid")
 	if find_label_contains("二维码无效") != null:
 		_log("ok_qr_invalid=true")
 	await _tap_button("返回")
-	await _frames(3)
-	# 7) Expired QR session rejected by mock PC 403.
-	await _scan_image("qr-expired.png")
-	await _wait_until(func(): return find_label("二维码已过期") != null, 8000)
+	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
+	# 4) Expired QR (old actual PC QR from the real PC service).
+	await _scan_image("qr_expired.png")
+	await _wait_until(func(): return find_label("二维码已过期") != null, 10000)
 	check_label(find_label("二维码已过期"), 20, "qr_expired_title")
 	check_label(find_label_contains("重新点「配对手机」"), 15, "qr_expired_message")
-	check_button(find_button("重新扫码"), "qr_expired_retry")
-	check_button(find_button("手动粘贴配对资料"), "qr_expired_manual")
-	check_button(find_button("返回"), "qr_expired_back")
+	if "手动粘贴" in _visible_text():
+		_fail("qr expired page still shows manual paste text")
 	inspect("qr_expired")
 	check_safe("qr_expired")
-	await shot("08-qr-expired.png", "qr_expired")
+	await shot("05-qr-expired.png", "qr_expired")
 	if find_label("二维码已过期") != null:
 		_log("ok_qr_expired=true")
 	await _tap_button("返回")
-	await _frames(3)
-	# 8) Unreachable PC port.
-	await _scan_image("qr-closed.png")
-	await _wait_until(func(): return find_label("连不上电脑") != null, 10000)
-	check_label(find_label("连不上电脑"), 20, "connect_problem_title")
-	check_label(find_label_contains("请确认手机和电脑连接同一个 Wi-Fi"), 15, "connect_problem_message")
-	check_button(find_button("重试连接"), "connect_problem_retry")
-	check_button(find_button("重新扫码"), "connect_problem_scan")
-	check_button(find_button("手动粘贴配对资料"), "connect_problem_manual")
-	check_button(find_button("返回"), "connect_problem_back")
-	inspect("connect_problem")
-	check_safe("connect_problem")
-	await shot("09-cannot-connect.png", "connect_problem")
-	if find_label("连不上电脑") != null:
-		_log("ok_cannot_connect=true")
-	var retry_connect := find_button("重试连接")
-	if retry_connect != null:
-		await tap(retry_connect)
-		await _frames(5)
-		await _wait_until(func(): return find_label("连不上电脑") != null, 10000)
-		if find_label("连不上电脑") == null:
-			_fail("connect retry did not return to connect problem page")
-	await _tap_button("返回")
-	await _frames(3)
-	# 9) Wrong short code: tampered challenge rejected by mock PC.
-	await _scan_image("qr-wrongcode.png")
-	var code_button := await _wait_button("短码一致", 8000)
-	if code_button == null:
+	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
+	# 5) Wrong short code (derived from real PC QR by tampering challenge).
+	await _scan_image("qr_wrongcode.png")
+	var wrong_button := await _wait_button("短码一致", 12000)
+	if wrong_button == null:
 		_fail("wrong-code page missing")
-		finish()
-		return
-	var wrong_code := _code_text()
-	_log("wrong_short_code=" + wrong_code)
-	await tap(code_button)
-	await _wait_until(func(): return find_label("短码核对失败") != null, 10000)
-	check_label(find_label("短码核对失败"), 20, "wrong_code_title")
-	check_label(find_label_contains("短码不一致或二维码已过期"), 15, "wrong_code_message")
-	check_button(find_button("重新扫码"), "wrong_code_retry")
-	check_button(find_button("手动粘贴配对资料"), "wrong_code_manual")
-	check_button(find_button("返回"), "wrong_code_back")
-	inspect("wrong_code")
-	check_safe("wrong_code")
-	await shot("10-short-code-failed.png", "wrong_code")
-	if find_label("短码核对失败") != null:
-		_log("ok_wrong_short_code=true")
-	await _tap_button("返回")
-	await _frames(3)
-	# 10) Full mock-PC flow with valid QR image: scan -> short code -> room list -> capture entry.
-	await _scan_image("qrA.png")
-	var valid_code_button := await _wait_button("短码一致", 8000)
-	if valid_code_button == null:
-		_fail("scan short-code page missing")
+	else:
+		_log("wrong_code=" + _code_text())
+		await _tap_button("短码一致")
+		await _wait_until(func(): return find_label("短码核对失败") != null, 10000)
+		check_label(find_label("短码核对失败"), 20, "wrong_code_title")
+		if "手动粘贴" in _visible_text():
+			_fail("short code failure page still shows manual paste text")
+		inspect("wrong_code")
+		check_safe("wrong_code")
+		await shot("06-short-code-failed.png", "wrong_code")
+		if find_label("短码核对失败") != null:
+			_log("ok_wrong_short_code=true")
+		await _tap_button("返回")
+		await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
+	# 6) Rescan the same QR while pending -> PC returns 400 -> ask to create a new QR (no Wi-Fi).
+	await _scan_image("qr_rescan.png")
+	var rescan_button := await _wait_button("短码一致", 12000)
+	if rescan_button == null:
+		_fail("rescan first code page missing")
+	else:
+		_log("rescan_code=" + _code_text())
+		await _scan_image("qr_rescan.png")
+		var repair_ready := await _wait_until(func(): return find_label("需要重新生成二维码") != null, 10000)
+		var repair_text := _visible_text()
+		if not repair_ready or "重新点「配对手机」" not in repair_text or "Wi-Fi" in repair_text or "手动粘贴" in repair_text:
+			_fail("rescan 400 did not show repair-QR guidance without Wi-Fi/manual")
+		inspect("repair_qr")
+		check_safe("repair_qr")
+		await shot("07-repair-qr.png", "repair_qr")
+		if repair_ready and "重新点「配对手机」" in repair_text:
+			_log("ok_rescan_400_pair_again=true")
+		await _tap_button("返回")
+		await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
+	# 7) Valid QR from real PC: short code -> local net event keeps code page -> keychain failure -> continue.
+	await _scan_image("qr_valid.png")
+	var valid_button := await _wait_button("短码一致", 15000)
+	if valid_button == null:
+		_fail("valid QR did not reach short-code page")
 		finish()
 		return
 	check_code_page("code_page")
-	var scan_code := _code_text()
-	_log("short_code=" + scan_code)
-	await shot("11-short-code.png", "code_page")
-	capture._bridge = FixtureBridge.new()
-	await tap(valid_code_button)
-	await _wait_until(func(): return find_label("房间清单") != null, 12000)
-	if find_label("房间清单") == null:
-		inspect("confirm_failure")
-		await shot("debug-confirm-failure.png", "debug_confirm_failure")
-		_fail("scan flow did not reach room list")
+	_log("short_code=" + _code_text())
+	await shot("08-short-code.png", "code_page")
+	capture._local_net_denied(3001)
+	await _frames(3)
+	var code_still := find_button("短码一致") != null and find_label("核对电脑短码") != null and find_button("扫码连接电脑") == null and "本地网络" in _visible_text()
+	_log("local_net_on_code_keeps_page=" + str(code_still))
+	check_safe("code_local_net")
+	await shot("09-code-local-net.png", "code_local_net")
+	if not code_still:
+		_fail("local network denied kicked the short-code page")
+	else:
+		_log("ok_local_net_code_page=true")
+	capture._bridge = load("res://tests/ui/phone/smoke_bridge.gd").new()
+	await _tap_button("短码一致")
+	var key_page := await _wait_until(func(): return find_label("无法保存配对信息") != null, 12000)
+	if not key_page:
+		_fail("keychain failure page not shown")
+		inspect("keychain_missing")
 		finish()
 		return
+	var key_texts := _visible_text()
+	check_label(find_label_contains("错误码"), 15, "keychain_error_code_hint")
+	check_label(find_label_contains("重新签名"), 15, "keychain_resign_hint")
+	check_button(find_button("本次先用，不保存"), "keychain_continue_button")
+	check_button(find_button("重试保存"), "keychain_retry_button")
+	if "手动粘贴" in key_texts:
+		_fail("keychain failure page still shows manual paste text")
+	inspect("keychain_failure")
+	check_safe("keychain_failure")
+	await shot("10-keychain-failure.png", "keychain_failure")
+	if key_page and "重新签名" in key_texts and "本次先用，不保存" in key_texts:
+		_log("ok_keychain_failure_page=true")
+	await _tap_button("本次先用，不保存")
+	var list_ready := await _wait_until(func(): return find_label("房间清单") != null, 12000)
+	if not list_ready:
+		_fail("continue without keychain did not reach room list")
+		finish()
+		return
+	await _frames(4)
+	var rooms := _count_room_labels()
+	log_line_extra("walkthrough", "rooms=" + str(rooms))
+	if rooms != 15:
+		_fail("expected 15 rooms from real PC QR, got " + str(rooms))
+	else:
+		_log("ok_15_rooms=true")
 	check_label(find_label("房间清单"), 20, "room_list_title")
-	check_label(find_label_contains("已拍好 0 / 1 间"), 15, "room_list_progress")
-	check_label(find_label("客厅"), 15, "room_list_room")
-	check_button(find_button("拍摄"), "room_list_shoot_button")
+	check_label(find_label_contains("已拍好 0 / 15 间"), 15, "room_list_progress")
 	inspect("room_list")
 	check_safe("room_list")
-	await shot("12-room-list.png", "room_list")
-	if find_button("拍摄") != null:
-		_log("ok_room_list=true")
-	await tap(find_button("拍摄"))
+	await shot("11-room-list-top.png", "room_list_top")
+	# 8) 15-room drag scrolling portrait.
+	await _run_room_list_drag_tests("portrait")
+	# 9) Scroll bottom -> last room + bottom button visible -> tap shoot normally.
+	var scroll: ScrollContainer = capture._scroll
+	var bar := scroll.get_v_scroll_bar()
+	scroll.scroll_vertical = int(bar.max_value)
 	await _frames(3)
-	check_label(find_label("客厅"), 20, "scanning_title")
-	check_label(find_label_contains("房间轮廓已闭合"), 15, "scanning_status")
-	check_button(find_button("完成"), "scanning_finish_button")
-	check_button(find_button("暂停"), "scanning_pause_button")
-	inspect("scanning")
-	check_safe("scanning")
-	await shot("13-scanning.png", "scanning")
-	if find_button("完成") != null:
-		_log("ok_scanning_entry=true")
-	await tap(find_button("暂停"))
-	await _frames(3)
-	if find_label("房间清单") == null:
-		_fail("pause did not return to room list")
-	# 11) Manual valid payload: room list 书房 after pairing with mock PC B.
-	await _tap_button("连接电脑")
-	await _frames(3)
-	check_setup_screen("manual_setup")
-	var host_edits := capture.find_children("*", "LineEdit", true, false)
-	var payloads := capture.find_children("*", "TextEdit", true, false)
-	if host_edits.is_empty() or payloads.is_empty():
-		_fail("manual inputs missing")
-		finish()
-		return
-	var manual_payload := FileAccess.get_file_as_string(ProjectSettings.globalize_path(FIX).path_join("manualB.json"))
-	host_edits[0].text = "127.0.0.1"
-	payloads[0].text = manual_payload
+	var last_label := find_label("房间15")
+	var bottom_btn := find_button("连接电脑")
+	var safe_rect := _safe_bounds()
+	var bottom_ok := last_label != null and bottom_btn != null and _rect_in_rect(last_label.get_global_rect(), safe_rect) and _rect_in_rect(bottom_btn.get_global_rect(), safe_rect)
+	_log("portrait_bottom last_room=" + str(last_label != null) + " last_rect=" + str(last_label.get_global_rect() if last_label != null else Rect2()) + " bottom_button=" + str(bottom_btn != null) + " bottom_rect=" + str(bottom_btn.get_global_rect() if bottom_btn != null else Rect2()) + " in_safe=" + str(bottom_ok))
+	check_safe("room_list_bottom")
+	await shot("12-room-list-bottom.png", "room_list_bottom")
+	if not bottom_ok:
+		_fail("portrait bottom room/button not visible in safe area")
+	else:
+		_log("ok_room_list_bottom=true")
+	scroll.scroll_vertical = 0
 	await _frames(2)
-	await _tap_button("核对短码")
-	var manual_code_button := await _wait_button("短码一致", 8000)
-	if manual_code_button == null:
-		_fail("manual valid pairing did not reach short-code page")
-		finish()
-		return
-	check_code_page("manual_code_page")
-	_log("manual_short_code=" + _code_text())
-	await shot("14-manual-code.png", "manual_code_page")
-	await tap(manual_code_button)
-	await _wait_until(func(): return find_label("房间清单") != null, 12000)
+	var shoot := _find_onscreen_button("拍摄")
+	if shoot == null:
+		_fail("no onscreen shoot button")
+	else:
+		await tap(shoot)
+		var scanning := await _wait_until(func(): return find_button("完成") != null, 4000)
+		check_button(find_button("完成"), "scanning_finish_button")
+		check_button(find_button("暂停"), "scanning_pause_button")
+		check_label(find_label_contains("房间轮廓已闭合"), 15, "scanning_status")
+		inspect("scanning")
+		check_safe("scanning")
+		await shot("13-scanning.png", "scanning")
+		if scanning:
+			_log("ok_capture_entry=true")
+			await _tap_button("暂停")
+			await _wait_until(func(): return find_label("房间清单") != null, 4000)
+	# 10) Landscape 15-room list dragging and bottom visibility.
+	if not await _rotate(true):
+		_fail("could not rotate to landscape for room list")
+	await _frames(4)
 	if find_label("房间清单") == null:
-		inspect("manual_confirm_failure")
-		await shot("debug-manual-confirm-failure.png", "debug_manual_confirm_failure")
-		_fail("manual valid pairing did not reach room list")
-		finish()
-		return
-	check_label(find_label("房间清单"), 20, "manual_room_list_title")
-	check_label(find_label("书房"), 15, "manual_room_list_room")
-	check_button(find_button("拍摄"), "manual_room_list_shoot")
-	inspect("manual_room_list")
-	check_safe("manual_room_list")
-	await shot("15-manual-room-list.png", "manual_room_list")
-	if find_label("书房") != null:
-		_log("ok_manual_valid=true")
+		_fail("room list missing after landscape rotate")
+	else:
+		await _run_room_list_drag_tests("landscape")
+		scroll = capture._scroll
+		bar = scroll.get_v_scroll_bar()
+		scroll.scroll_vertical = int(bar.max_value)
+		await _frames(3)
+		last_label = find_label("房间15")
+		bottom_btn = find_button("连接电脑")
+		safe_rect = _safe_bounds()
+		var land_ok := last_label != null and bottom_btn != null and _rect_in_rect(last_label.get_global_rect(), safe_rect) and _rect_in_rect(bottom_btn.get_global_rect(), safe_rect)
+		_log("landscape_bottom last_room=" + str(last_label != null) + " last_rect=" + str(last_label.get_global_rect() if last_label != null else Rect2()) + " bottom_button=" + str(bottom_btn != null) + " bottom_rect=" + str(bottom_btn.get_global_rect() if bottom_btn != null else Rect2()) + " in_safe=" + str(land_ok))
+		check_safe("room_list_landscape_bottom")
+		await shot("14-room-list-landscape-bottom.png", "room_list_landscape_bottom")
+		if not land_ok:
+			_fail("landscape bottom room/button not visible in safe area")
+		else:
+			_log("ok_landscape_room_list=true")
+	if not await _rotate(false):
+		_fail("could not rotate back to portrait after room list")
+	await _frames(4)
+	# 11) Room list 连接电脑 enters scan, 返回 returns to room list.
+	if find_label("房间清单") != null:
+		scroll = capture._scroll
+		bar = scroll.get_v_scroll_bar()
+		scroll.scroll_vertical = int(bar.max_value)
+		await _frames(2)
+		var connect_btn := _find_onscreen_button("连接电脑")
+		if connect_btn == null:
+			_fail("no onscreen connect button in room list")
+		else:
+			await tap(connect_btn)
+			var denied_from_list := await _wait_until(func(): return find_label("需要相机权限") != null, 4000)
+			await _tap_button("返回")
+			var returned := await _wait_until(func(): return find_label("房间清单") != null, 4000)
+			var entry_visible := find_button("扫码连接电脑") != null
+			_log("roomlist_connect_scan=" + str(denied_from_list) + " back_to_roomlist=" + str(returned) + " entry_visible=" + str(entry_visible))
+			if not denied_from_list or not returned or entry_visible:
+				_fail("room list connect/back dead end")
+			else:
+				_log("ok_roomlist_connect_back=true")
+	# 12) All done page has usable button returning to room list.
+	if find_label("房间清单") != null:
+		var home_id := str(capture.state.home_id)
+		var progress_dir := ProjectSettings.globalize_path(ROOT).path_join(home_id)
+		DirAccess.make_dir_recursive_absolute(progress_dir)
+		var progress := {}
+		for id in capture.state.rooms:
+			progress[id] = {"confirmed": true, "capture_id": "done-" + str(id)}
+		var pf := FileAccess.open(progress_dir.path_join("progress.json"), FileAccess.WRITE)
+		pf.store_string(JSON.stringify(progress))
+		pf.close()
+		capture.enter(capture._config, capture._bridge, capture._client)
+		var done_ready := await _wait_until(func(): return find_label("全部拍好了，去电脑上核对") != null, 4000)
+		var back_room := find_button("返回房间清单")
+		await shot("15-all-done.png", "all_done")
+		var back_ok := false
+		if done_ready and back_room != null:
+			await tap(back_room)
+			back_ok = await _wait_until(func(): return find_label("房间清单") != null, 4000)
+		log_line_extra("all_done", "page=%s button=%s back_to_list=%s" % [str(done_ready), str(back_room != null), str(back_ok)])
+		if not back_ok:
+			_fail("all done page dead end")
+		else:
+			_log("ok_all_done_back=true")
+		if FileAccess.file_exists(progress_dir.path_join("progress.json")):
+			DirAccess.remove_absolute(progress_dir.path_join("progress.json"))
+	# 13) Home selection displays names, not ids (stub client; PC data name source checked in local test).
+	if find_label("房间清单") != null:
+		var stub := StubClient.new()
+		capture._client = stub
+		var one_host: Array[String] = ["localhost"]
+		capture._pending_hosts = one_host
+		var placeholder_qr := {"port": 48271, "cert_der_b64": "", "pc_id": "stub"}
+		capture._pending_qr = placeholder_qr
+		capture._pending_device = "stub-device"
+		capture._fetch_homes_and_rooms("token")
+		var selection_ready := await _wait_until(func(): return find_label("选择家庭") != null, 4000)
+		var sel_text := _visible_text()
+		var names_ok := selection_ready and "一号家庭" in sel_text and "二号家庭" in sel_text and "h1" not in sel_text and "h2" not in sel_text
+		log_line_extra("home_selection", "ready=%s names_only=%s" % [str(selection_ready), str(names_ok)])
+		check_safe("home_selection")
+		await shot("16-home-selection.png", "home_selection")
+		if not names_ok:
+			_fail("home selection displays ids or misses names")
+		else:
+			_log("ok_home_selection_names=true")
 	if errors.is_empty():
 		_log("ok_walkthrough=true")
 	finish()
+
+func _run_room_list_drag_tests(orient: String) -> void:
+	var scroll: ScrollContainer = capture._scroll
+	if scroll == null:
+		_fail(orient + ": no scroll container")
+		return
+	var bar := scroll.get_v_scroll_bar()
+	var page := root_visible_size()
+	_log(orient + "_scroll max=" + str(bar.max_value) + " page=" + str(bar.page) + " canvas=" + str(page))
+	if bar.max_value <= bar.page + 1.0:
+		_fail(orient + ": 15-room room list is not scrollable")
+		return
+	var results := []
+	# drag from room name
+	scroll.scroll_vertical = 0
+	await _frames(2)
+	var room_label := find_label("房间03")
+	if room_label != null:
+		var before := scroll.scroll_vertical
+		await _drag_logical(room_label.get_global_rect().get_center(), Vector2(0, -100))
+		results.append({"from": "room_name", "before": before, "after": scroll.scroll_vertical, "scanning": find_button("完成") != null})
+	# drag from blank area
+	scroll.scroll_vertical = 0
+	await _frames(2)
+	var blank := Vector2(page.x - 28.0, page.y * 0.55)
+	var before_blank := scroll.scroll_vertical
+	await _drag_logical(blank, Vector2(0, -100))
+	results.append({"from": "blank", "before": before_blank, "after": scroll.scroll_vertical, "scanning": find_button("完成") != null})
+	# drag from shoot button
+	scroll.scroll_vertical = 0
+	await _frames(2)
+	var shoot := _find_onscreen_button("拍摄")
+	if shoot != null:
+		var before_shoot := scroll.scroll_vertical
+		await _drag_logical(shoot.get_global_rect().get_center(), Vector2(0, -100))
+		results.append({"from": "shoot_button", "before": before_shoot, "after": scroll.scroll_vertical, "scanning": find_button("完成") != null})
+	_log(orient + "_drag=" + JSON.stringify(results))
+	var all_scrolled := results.size() >= 3
+	var no_shoot := true
+	for row in results:
+		if int(row.after) <= int(row.before):
+			all_scrolled = false
+		if bool(row.scanning):
+			no_shoot = false
+	if not all_scrolled:
+		_fail(orient + ": drag from room name/blank/shoot did not scroll")
+	else:
+		_log("ok_" + orient + "_drag_scroll=true")
+	if not no_shoot:
+		_fail(orient + ": drag accidentally triggered shoot")
+	else:
+		_log("ok_" + orient + "_drag_no_shoot=true")
 
 func check_entry_screen(stage: String) -> void:
 	inspect(stage)
@@ -419,21 +577,8 @@ func check_entry_screen(stage: String) -> void:
 	check_label(find_label("房间采集"), 20, stage + "_title")
 	check_label(find_label_contains("扫码并核对6位短码"), 15, stage + "_hint")
 	check_button(find_button("扫码连接电脑"), stage + "_scan_button")
-	check_button(find_button("手动粘贴配对资料"), stage + "_manual_button")
-
-func check_setup_screen(stage: String) -> void:
-	inspect(stage)
-	check_safe(stage)
-	check_label(find_label("连接电脑"), 20, stage + "_title")
-	check_label(find_label_contains("备用方式"), 15, stage + "_hint")
-	check_button(find_button("核对短码"), stage + "_pair_button")
-	check_button(find_button("返回"), stage + "_back_button")
-	var edits := capture.find_children("*", "LineEdit", true, false)
-	if edits.is_empty() or edits[0].size.y < 40:
-		_fail(stage + " host input missing or too small")
-	var texts := capture.find_children("*", "TextEdit", true, false)
-	if texts.is_empty() or texts[0].size.y < 40:
-		_fail(stage + " payload input missing or too small")
+	if "手动粘贴" in _visible_text():
+		_fail(stage + " still shows manual paste entry/text")
 
 func check_code_page(stage: String) -> void:
 	inspect(stage)
@@ -446,9 +591,9 @@ func check_code_page(stage: String) -> void:
 	else:
 		check_label(code_label, 34, stage + "_code")
 		if code_label.text.length() != 6 or not code_label.text.is_valid_int():
-			_fail(stage + " code is not 6 digits: " + code_label.text)
+			_fail(stage + " code is not 6 digits")
 	check_button(find_button("短码一致"), stage + "_confirm_button")
-	check_button(find_button("重新扫码" if stage == "code_page" else "返回"), stage + "_secondary_button")
+	check_button(find_button("返回"), stage + "_back_button")
 
 func _code_text() -> String:
 	var label := _code_label()
@@ -462,18 +607,12 @@ func _code_label() -> Label:
 				return node
 	return null
 
-func _read_fixture_json(name: String) -> Dictionary:
-	var path := ProjectSettings.globalize_path(FIX).path_join(name)
-	if not FileAccess.file_exists(path):
-		return {}
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
-	return parsed if parsed is Dictionary else {}
-
-func _add_peer(id: String, ready: Dictionary, host: String, port: int) -> void:
-	var cert := Marshalls.base64_to_raw(str(ready.get("cert_der_b64", "")))
-	var fingerprint := Pair.cert_fingerprint(cert).substr(0, 32)
-	capture._peers[id] = {"host": host, "port": port, "txt": {
-		"pc_id": str(ready.get("pc_id", "")), "cert_fp": fingerprint, "proto": "https-tls"}}
+func _visible_text() -> String:
+	var out := ""
+	for node in capture.find_children("*", "Control", true, false):
+		if node.is_visible_in_tree() and (node is Label or node is Button):
+			out += str(node.text) + "\n"
+	return out
 
 func _scan_image(name: String) -> void:
 	var path := ProjectSettings.globalize_path(FIX).path_join(name)
@@ -487,6 +626,7 @@ func _scan_image(name: String) -> void:
 	_log("scan_image=" + name + " result=" + result)
 	if result != "ok":
 		_fail("native scan_image failed: " + name)
+	await _frames(2)
 
 func _tap_button(text: String) -> void:
 	var button := find_button(text)
@@ -495,14 +635,12 @@ func _tap_button(text: String) -> void:
 		return
 	await tap(button)
 
-func _wait_button(text: String, ms: int) -> Button:
-	var end := Time.get_ticks_msec() + ms
-	while Time.get_ticks_msec() < end:
-		await get_tree().process_frame
-		var button := find_button(text)
-		if button != null:
-			await _frames(2)
-			return button
+func _find_onscreen_button(text: String) -> Button:
+	var canvas := Rect2(Vector2.ZERO, root_visible_size())
+	for node in capture.find_children("*", "Button", true, false):
+		if node is Button and node.text == text and node.is_visible_in_tree():
+			if _rect_in_rect(node.get_global_rect(), canvas):
+				return node
 	return null
 
 func _is_landscape_window() -> bool:
@@ -519,6 +657,28 @@ func _rotate(landscape: bool) -> bool:
 	await _frames(6)
 	_log("orientation=" + ("landscape" if landscape else "portrait") + " ok=" + str(ok) + " window=" + str(get_window().size) + " visible=" + str(get_viewport().get_visible_rect().size))
 	return ok
+
+func root_visible_size() -> Vector2:
+	return get_viewport().get_visible_rect().size
+
+func _safe_bounds() -> Rect2:
+	var canvas := root_visible_size()
+	if not OS.has_feature("mobile"):
+		return Rect2(Vector2.ZERO, canvas)
+	var screen := Vector2(DisplayServer.screen_get_size())
+	var safe := Rect2(DisplayServer.get_display_safe_area())
+	if screen.x <= 0 or screen.y <= 0:
+		return Rect2(Vector2.ZERO, canvas)
+	var fx := canvas.x / screen.x
+	var fy := canvas.y / screen.y
+	var left := safe.position.x * fx
+	var top := safe.position.y * fy
+	var right := canvas.x - (safe.position.x + safe.size.x) * fx
+	var bottom := canvas.y - (safe.position.y + safe.size.y) * fy
+	return Rect2(left, top, canvas.x - left - right, canvas.y - top - bottom)
+
+func _rect_in_rect(inner: Rect2, outer: Rect2) -> bool:
+	return inner.position.x >= outer.position.x - 1.0 and inner.position.y >= outer.position.y - 1.0 and inner.end.x <= outer.end.x + 1.0 and inner.end.y <= outer.end.y + 1.0
 
 func inspect(stage: String) -> void:
 	var label_count := 0
@@ -539,36 +699,29 @@ func inspect(stage: String) -> void:
 		_fail(stage + " has no visible buttons")
 
 func check_safe(stage: String) -> void:
-	var canvas := get_viewport().get_visible_rect().size
-	var rects: Array = []
+	var canvas := root_visible_size()
+	var bounds := _safe_bounds()
+	var canvas_rect := Rect2(Vector2.ZERO, canvas)
+	var ok := true
 	for node in capture.find_children("*", "Control", true, false):
 		if node is Label or node is Button or node is PanelContainer or node is LineEdit or node is TextEdit:
-			if node.is_visible_in_tree() and node.size.x > 0 and node.size.y > 0:
-				rects.append([node.get_class(), node.get_global_rect()])
-	if not OS.has_feature("mobile"):
-		_log("safe_ok_" + stage + "=true(desktop_unchecked)")
-		return
-	var screen := Vector2(DisplayServer.screen_get_size())
-	var safe := Rect2(DisplayServer.get_display_safe_area())
-	var fx := canvas.x / screen.x
-	var fy := canvas.y / screen.y
-	var safe_top := safe.position.y * fy
-	var safe_bottom := canvas.y - (safe.position.y + safe.size.y) * fy
-	var safe_left := safe.position.x * fx
-	var safe_right := canvas.x - (safe.position.x + safe.size.x) * fx
-	_log("safe_logical_" + stage + "=top:" + str(safe_top) + ",bottom:" + str(safe_bottom) + ",left:" + str(safe_left) + ",right:" + str(safe_right))
-	var ok := true
-	for item in rects:
-		var r: Rect2 = item[1]
-		if r.position.y < safe_top - 1.0 or r.end.y > canvas.y - safe_bottom + 1.0 or r.position.x < safe_left - 1.0 or r.end.x > canvas.x - safe_right + 1.0:
-			_fail(stage + " " + str(item[0]) + " outside safe area rect=" + str(r))
-			ok = false
+			if not node.is_visible_in_tree():
+				continue
+			var r: Rect2 = node.get_global_rect()
+			if r.size.x <= 0 or r.size.y <= 0:
+				continue
+			if not _rect_in_rect(r, canvas_rect):
+				# Clipped scroll content is checked explicitly at the scroll extremes.
+				continue
+			if not _rect_in_rect(r, bounds):
+				_fail(stage + " " + str(node.get_class()) + " outside safe area rect=" + str(r) + " safe=" + str(bounds))
+				ok = false
 	if ok:
 		_log("safe_ok_" + stage + "=true")
 
 func tap(control: Control) -> void:
 	var pos := control.get_global_rect().get_center()
-	pos = pos * Vector2(get_window().size) / get_viewport().get_visible_rect().size
+	pos = pos * Vector2(get_window().size) / root_visible_size()
 	_log("tap=" + control.text + " at=" + str(pos) + " rect=" + str(control.get_global_rect()))
 	for pressed in [true, false]:
 		var event := InputEventScreenTouch.new()
@@ -577,6 +730,30 @@ func tap(control: Control) -> void:
 		event.pressed = pressed
 		Input.parse_input_event(event)
 		await get_tree().process_frame
+
+func _drag_logical(start_logical: Vector2, delta_logical: Vector2) -> void:
+	var scale := Vector2(get_window().size) / root_visible_size()
+	var start := start_logical * scale
+	var delta := delta_logical * scale
+	var down := InputEventScreenTouch.new()
+	down.index = 0
+	down.position = start
+	down.pressed = true
+	Input.parse_input_event(down)
+	await _frames(2)
+	for i in range(10):
+		var move := InputEventScreenDrag.new()
+		move.index = 0
+		move.position = start + delta * float(i + 1) / 10.0
+		move.relative = delta / 10.0
+		Input.parse_input_event(move)
+		await get_tree().process_frame
+	var up := InputEventScreenTouch.new()
+	up.index = 0
+	up.position = start + delta
+	up.pressed = false
+	Input.parse_input_event(up)
+	await _frames(2)
 
 func shot(name: String, stage: String) -> void:
 	_draw_seen = false
@@ -603,13 +780,16 @@ func _on_frame_post_draw() -> void:
 	_draw_seen = true
 
 func check_text_pixels(image: Image, stage: String) -> void:
-	var canvas := get_viewport().get_visible_rect().size
+	var canvas := root_visible_size()
+	var canvas_rect := Rect2(Vector2.ZERO, canvas)
 	var sx := float(image.get_width()) / canvas.x
 	var sy := float(image.get_height()) / canvas.y
 	var label_index := 0
 	for node in capture.find_children("*", "Label", true, false):
 		if node is Label and node.is_visible_in_tree() and not node.text.is_empty():
 			var r: Rect2 = node.get_global_rect()
+			if not _rect_in_rect(r, canvas_rect):
+				continue
 			var count := count_pixels(image, r, sx, sy, "dark")
 			_log("text_pixels_" + stage + "_label" + str(label_index) + "=" + str(count))
 			if count < 12:
@@ -618,29 +798,15 @@ func check_text_pixels(image: Image, stage: String) -> void:
 	var button_index := 0
 	for node in capture.find_children("*", "Button", true, false):
 		if node is Button and node.is_visible_in_tree() and not node.text.is_empty():
-			var r: Rect2 = node.get_global_rect().grow(-4.0)
+			var r: Rect2 = node.get_global_rect()
+			if not _rect_in_rect(r, canvas_rect):
+				continue
 			var kind := "bright" if str(node.theme_type_variation) == "PrimaryButton" else "dark"
-			var count := count_pixels(image, r, sx, sy, kind)
+			var count := count_pixels(image, r.grow(-4.0), sx, sy, kind)
 			_log("text_pixels_" + stage + "_button" + str(button_index) + "=" + str(count))
 			if count < 12:
 				_fail(stage + " button text pixels missing: " + node.text)
 			button_index += 1
-	var input_index := 0
-	for node in capture.find_children("*", "LineEdit", true, false):
-		if node is LineEdit and node.is_visible_in_tree():
-			var r: Rect2 = node.get_global_rect().grow(-4.0)
-			var count := count_pixels(image, r, sx, sy, "dark")
-			_log("text_pixels_" + stage + "_lineedit" + str(input_index) + "=" + str(count))
-			if count < 8:
-				_fail(stage + " LineEdit text/placeholder pixels missing")
-			input_index += 1
-	for node in capture.find_children("*", "TextEdit", true, false):
-		if node is TextEdit and node.is_visible_in_tree():
-			var r: Rect2 = node.get_global_rect().grow(-4.0)
-			var count := count_pixels(image, r, sx, sy, "dark")
-			_log("text_pixels_" + stage + "_textedit=" + str(count))
-			if count < 8:
-				_fail(stage + " TextEdit text/placeholder pixels missing")
 	var nonbg := 0
 	var total := 0
 	var step := 12
