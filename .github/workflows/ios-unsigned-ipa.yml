@@ -231,20 +231,18 @@ jobs:
             test -f "$smoke_dir/13pro-launch-$i.png"
           done
           grep -q '^screen=(1170, 2532) ' "$smoke_dir/report-13pro-launch-1.txt"
-          start_pc_service() {
-            local mode="$1"
-            local dir="$2"
-            "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$dir" --mode="$mode" --stop="$dir/stop" --timeout=1500 > "$dir/harness.log" 2>&1 &
-            echo $!
-          }
           echo "[smoke] starting real PC 6f27aa4 fixture services"
-          pid_valid="$(start_pc_service valid "$pc_dir/valid")"
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$pc_dir/valid" --mode=valid --stop="$pc_dir/valid/stop" --timeout=1500 > "$pc_dir/valid/harness.log" 2>&1 &
+          pid_valid=$!
           for poll in $(seq 1 360); do [ -f "$pc_dir/valid/harness-ready.txt" ] && break; sleep 0.5; done
-          pid_wrong="$(start_pc_service wrong "$pc_dir/wrong")"
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$pc_dir/wrong" --mode=wrong --stop="$pc_dir/wrong/stop" --timeout=1500 > "$pc_dir/wrong/harness.log" 2>&1 &
+          pid_wrong=$!
           for poll in $(seq 1 360); do [ -f "$pc_dir/wrong/harness-ready.txt" ] && break; sleep 0.5; done
-          pid_rescan="$(start_pc_service rescan "$pc_dir/rescan")"
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$pc_dir/rescan" --mode=rescan --stop="$pc_dir/rescan/stop" --timeout=1500 > "$pc_dir/rescan/harness.log" 2>&1 &
+          pid_rescan=$!
           for poll in $(seq 1 360); do [ -f "$pc_dir/rescan/harness-ready.txt" ] && break; sleep 0.5; done
-          pid_restore="$(start_pc_service restore "$pc_dir/restore")"
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$pc_dir/restore" --mode=restore --stop="$pc_dir/restore/stop" --timeout=1500 > "$pc_dir/restore/harness.log" 2>&1 &
+          pid_restore=$!
           for poll in $(seq 1 360); do [ -f "$pc_dir/restore/harness-ready.txt" ] && break; sleep 0.5; done
           for d in valid wrong rescan restore; do
             if [ ! -f "$pc_dir/$d/harness-ready.txt" ]; then
@@ -255,6 +253,18 @@ jobs:
             cat "$pc_dir/$d/info.json"
             grep -q '"test":true' "$pc_dir/$d/info.json"
             grep -q '"connection_null":true' "$pc_dir/$d/info.json"
+          done
+          for pair in "valid:$pid_valid" "wrong:$pid_wrong" "rescan:$pid_rescan" "restore:$pid_restore"; do
+            d="${pair%%:*}"
+            p="${pair##*:}"
+            if ! kill -0 "$p" 2>/dev/null; then
+              echo "PC harness $d exited after ready" >&2
+              cat "$pc_dir/$d/harness.log" >&2 || true
+              exit 1
+            fi
+            port="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$pc_dir/$d/info.json")"
+            nc -z 127.0.0.1 "$port" || { echo "PC harness $d port $port not listening" >&2; exit 1; }
+            echo "[smoke] PC harness $d alive pid=$p port=$port"
           done
           cat > "$pc_dir/genfix.py" <<'PY'
           import base64, json, os, pathlib, shutil, sys, qrcode, zxingcpp

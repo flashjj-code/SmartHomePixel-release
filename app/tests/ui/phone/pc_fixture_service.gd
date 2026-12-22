@@ -100,9 +100,13 @@ func run() -> void:
 	write_file("harness-ready.txt", "ready")
 	var last_pin := ""
 	var started := Time.get_ticks_msec()
+	var loops := 0
 	while Time.get_ticks_msec() - started < timeout_sec * 1000:
 		if not stop_file.is_empty() and FileAccess.file_exists(stop_file):
 			break
+		loops += 1
+		if loops % 20 == 0:
+			write_file("heartbeat.txt", "%d %d" % [Time.get_ticks_msec(), loops])
 		if pc.link != null and pc.link.pin.length() == 6 and pc.link.pin != last_pin:
 			last_pin = pc.link.pin
 			write_file("pin.txt", last_pin)
