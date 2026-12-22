@@ -233,7 +233,7 @@ func _show_entry(message := "") -> void:
 		_button("检查相机权限", func(): enter(_config, _bridge, _sync), true)
 	elif _keychain and _bridge:
 		if message.is_empty():
-			_label("在电脑上点「配对手机」显示二维码，然后用手机扫码并核对 6 位短码，就能看到房间清单并开始拍摄。")
+			_label("在电脑上点「配对手机」显示二维码，手机扫码并核对6位短码，就能看到房间清单并开始拍摄。")
 		_button("扫码连接电脑", _start_scan_flow, true)
 		_button("手动粘贴配对资料", _show_setup)
 	elif message.is_empty():

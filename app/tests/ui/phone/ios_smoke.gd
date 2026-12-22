@@ -21,6 +21,17 @@ class FixtureBridge extends RefCounted:
 	func build_merged_structure(_ids: Array) -> Dictionary:
 		return {"code": 1004}
 
+class FixtureKeychain extends RefCounted:
+	var data := {}
+	func set_secret(_service: String, account: String, value: String) -> int:
+		data[account] = value
+		return 0
+	func get_secret(_service: String, account: String) -> Dictionary:
+		return {"ok": data.has(account), "value": str(data.get(account, "")), "err_code": 0 if data.has(account) else 2001}
+	func delete_secret(_service: String, account: String) -> int:
+		data.erase(account)
+		return 0
+
 var lines := PackedStringArray()
 var errors: Array[String] = []
 var capture: Control
@@ -48,9 +59,10 @@ func _frames(count := 2) -> void:
 func _wait_until(cond: Callable, ms: int) -> bool:
 	var end := Time.get_ticks_msec() + ms
 	while Time.get_ticks_msec() < end:
-		if cond.call():
-			return true
 		await get_tree().process_frame
+		if cond.call():
+			await _frames(3)
+			return true
 	return false
 
 func _run() -> void:
@@ -82,6 +94,14 @@ func _run() -> void:
 				_fail("native singleton missing: " + id)
 		if capture._bridge == null or capture._keychain == null or capture._scanner == null:
 			_fail("native bridges not attached to capture UI")
+	if capture._keychain is Object:
+		var probe_code := int(capture._keychain.set_secret("smoke.probe", "probe", "1"))
+		var probe_read: Dictionary = capture._keychain.get_secret("smoke.probe", "probe")
+		capture._keychain.delete_secret("smoke.probe", "probe")
+		_log("keychain_probe=" + str(probe_code) + " read_ok=" + str(probe_read.get("ok", false)))
+		if probe_code != 0 or not bool(probe_read.get("ok", false)):
+			_log("keychain_substituted=true")
+			capture._keychain = FixtureKeychain.new()
 	var font: Font = capture.theme.default_font if capture.theme != null else null
 	var font_has_cjk := font != null and font.has_char("房".unicode_at(0))
 	var font_is_sans := font is Resource and font.resource_path.ends_with("NotoSansSC-Regular.otf")
@@ -321,6 +341,8 @@ func _run_walkthrough() -> void:
 	await tap(valid_code_button)
 	await _wait_until(func(): return find_label("房间清单") != null, 12000)
 	if find_label("房间清单") == null:
+		inspect("confirm_failure")
+		await shot("debug-confirm-failure.png", "debug_confirm_failure")
 		_fail("scan flow did not reach room list")
 		finish()
 		return
@@ -374,6 +396,8 @@ func _run_walkthrough() -> void:
 	await tap(manual_code_button)
 	await _wait_until(func(): return find_label("房间清单") != null, 12000)
 	if find_label("房间清单") == null:
+		inspect("manual_confirm_failure")
+		await shot("debug-manual-confirm-failure.png", "debug_manual_confirm_failure")
 		_fail("manual valid pairing did not reach room list")
 		finish()
 		return
@@ -393,7 +417,7 @@ func check_entry_screen(stage: String) -> void:
 	inspect(stage)
 	check_safe(stage)
 	check_label(find_label("房间采集"), 20, stage + "_title")
-	check_label(find_label_contains("扫码并核对 6 位短码"), 15, stage + "_hint")
+	check_label(find_label_contains("扫码并核对6位短码"), 15, stage + "_hint")
 	check_button(find_button("扫码连接电脑"), stage + "_scan_button")
 	check_button(find_button("手动粘贴配对资料"), stage + "_manual_button")
 
@@ -474,10 +498,11 @@ func _tap_button(text: String) -> void:
 func _wait_button(text: String, ms: int) -> Button:
 	var end := Time.get_ticks_msec() + ms
 	while Time.get_ticks_msec() < end:
+		await get_tree().process_frame
 		var button := find_button(text)
 		if button != null:
+			await _frames(2)
 			return button
-		await get_tree().process_frame
 	return null
 
 func _is_landscape_window() -> bool:

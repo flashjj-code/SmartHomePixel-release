@@ -64,7 +64,7 @@ func run() -> void:
 	await process_frame
 	await process_frame
 	check_label(find_label(capture, "房间采集"), 20, errors, "首屏标题")
-	check_label(find_label_contains(capture, "扫码并核对 6 位短码"), 15, errors, "首屏说明")
+	check_label(find_label_contains(capture, "扫码并核对6位短码"), 15, errors, "首屏说明")
 	var scan_button := find_button(capture, "扫码连接电脑")
 	check_button(scan_button, errors, "扫码连接电脑主按钮")
 	var manual_button := find_button(capture, "手动粘贴配对资料")

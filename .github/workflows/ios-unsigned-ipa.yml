@@ -125,6 +125,7 @@ jobs:
           mock_dir="$RUNNER_TEMP/mockpc"
           rm -rf "$smoke_dir" "$mock_dir"
           mkdir -p "$smoke_dir" "$mock_dir/rootA/v1" "$mock_dir/rootB/v1" "$mock_dir/rootC/v1" "$mock_dir/fixtures"
+          trap 'cp "$mock_dir"/server*.log "$smoke_dir/" 2>/dev/null || true' EXIT
           python3 -c 'import cryptography, qrcode, PIL' >/dev/null 2>&1 || {
             python3 -m venv "$RUNNER_TEMP/pyenv"
             "$RUNNER_TEMP/pyenv/bin/pip" install --quiet cryptography qrcode pillow
