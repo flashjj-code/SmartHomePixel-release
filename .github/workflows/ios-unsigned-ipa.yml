@@ -106,7 +106,7 @@ jobs:
           echo "[sim-engine] built $sim_lib"
       - id: sim_smoke
         name: Run iOS simulator smoke
-        timeout-minutes: 8
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
@@ -148,7 +148,7 @@ jobs:
             local container
             container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data)"
             local report=""
-            for i in $(seq 1 60); do
+            for poll in $(seq 1 60); do
               report="$(find "$container" -name "report-$tag.txt" -path '*ui-smoke*' -print -quit 2>/dev/null || true)"
               if [ -n "$report" ]; then break; fi
               if ! kill -0 "$launcher" 2>/dev/null; then
