@@ -33,8 +33,8 @@ func background():
 func _ready():
 	Engine.max_fps = 30
 	get_tree().auto_accept_quit = false
-	if OS.has_feature("mobile"):
-		get_window().content_scale_size = Vector2i(390,360)
+	if _phone_mode():
+		get_window().content_scale_size = Vector2i(390,844)
 		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 	add_child(room)
 	night_base = RoomBaseBaker.living_night(self,Vector2i(640,360))
@@ -69,11 +69,18 @@ func _ready():
 	apply_device("air",{"offline":true})
 	apply_device("tv",{"on":false})
 	get_viewport().size_changed.connect(resize_room)
-	add_child(preload("res://ui/controls.gd").new())
-	if OS.get_name() == "iOS" or "--capture" in OS.get_cmdline_user_args():
+	var phone := _phone_mode()
+	if not phone:
+		add_child(preload("res://ui/controls.gd").new())
+	if phone:
 		var capture := Capture.new()
 		capture.name = "Capture"
 		add_child(capture)
+	if OS.get_environment("SMARTHOME_UI_SMOKE") == "1":
+		add_child(load("res://tests/ui/phone/ios_smoke.gd").new())
+
+func _phone_mode() -> bool:
+	return OS.has_feature("mobile") or "--capture" in OS.get_cmdline_user_args()
 
 func resize_room(zoom := 1.0):
 	var size = get_viewport().get_visible_rect().size
@@ -137,6 +144,8 @@ func tick(delta):
 var save_failed := false
 
 func restore_session(result: Dictionary):
+	if not has_node("Controls"):
+		return
 	if result.get("ok") and result.get("crashed_last_time"):
 		var summary = result.recovery
 		var utc = Time.get_unix_time_from_datetime_string(summary.recovered_at_utc.trim_suffix("Z"))
@@ -144,6 +153,8 @@ func restore_session(result: Dictionary):
 		$Controls.recovered(local,summary.room_count,summary.furniture_count,summary.device_count)
 
 func can_exit() -> bool:
+	if not has_node("Controls"):
+		return true
 	var pending = states.values().any(func(s): return s.get("pending",false))
 	return $Controls.request_exit(pending,save_failed)
 

@@ -17,6 +17,7 @@ var _bonjour: Object
 var _sync: Node
 var _client := Sync.new()
 var _content: VBoxContainer
+var _margin: MarginContainer
 var _status: Label
 var _complete: Button
 var _config := {}
@@ -30,6 +31,7 @@ var _peers := {}
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	theme = Style.skin()
+	resized.connect(_apply_safe_margins)
 	add_child(_client)
 	_sync = _client
 	for id in ["RoomPlanBridge", "KeychainBridge", "BonjourBridge"]:
@@ -106,6 +108,31 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and state.stage == State.Stage.SCANNING:
 		_pause()
 
+func _safe_insets() -> Dictionary:
+	var left := float(Style.EDGE)
+	var top := float(Style.EDGE)
+	var right := float(Style.EDGE)
+	var bottom := float(Style.EDGE)
+	if OS.has_feature("mobile"):
+		var screen := DisplayServer.screen_get_size()
+		var safe := DisplayServer.get_display_safe_area()
+		var canvas := get_viewport_rect().size
+		if screen.x > 0 and screen.y > 0 and canvas.x > 0 and canvas.y > 0:
+			var fx := canvas.x / float(screen.x)
+			var fy := canvas.y / float(screen.y)
+			left += maxf(0.0, float(safe.position.x) * fx)
+			top += maxf(0.0, float(safe.position.y) * fy)
+			right += maxf(0.0, float(screen.x - (safe.position.x + safe.size.x)) * fx)
+			bottom += maxf(0.0, float(screen.y - (safe.position.y + safe.size.y)) * fy)
+	return {"left": int(round(left)), "top": int(round(top)), "right": int(round(right)), "bottom": int(round(bottom))}
+
+func _apply_safe_margins() -> void:
+	if not is_instance_valid(_margin):
+		return
+	var insets := _safe_insets()
+	for side in insets:
+		_margin.add_theme_constant_override("margin_" + side, int(insets[side]))
+
 func _layout(title: String, message := "") -> void:
 	for child in get_children():
 		if child is Control:
@@ -120,19 +147,19 @@ func _layout(title: String, message := "") -> void:
 	add_child(scroll)
 	scroll.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var margin := MarginContainer.new()
+	_margin = margin
 	margin.size_flags_horizontal = SIZE_EXPAND_FILL
-	for side in ["left", "top", "right", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, Style.EDGE)
 	scroll.add_child(margin)
+	_apply_safe_margins()
 	var panel := PanelContainer.new()
 	margin.add_child(panel)
 	_content = VBoxContainer.new()
 	panel.add_child(_content)
-	_label(title, 16)
+	_label(title, 20)
 	if not message.is_empty():
 		_label(message)
 
-func _label(value: String, font_size := 14, parent: Container = _content) -> Label:
+func _label(value: String, font_size := 15, parent: Container = _content) -> Label:
 	var label := Label.new()
 	label.text = value
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -144,6 +171,8 @@ func _label(value: String, font_size := 14, parent: Container = _content) -> Lab
 func _button(value: String, action: Callable, primary := false, parent: Container = _content) -> Button:
 	var button := Button.new()
 	button.text = value
+	button.custom_minimum_size = Vector2(0, 48)
+	button.add_theme_font_size_override("font_size", 16)
 	if primary:
 		button.theme_type_variation = "PrimaryButton"
 	button.pressed.connect(action)
@@ -153,22 +182,28 @@ func _button(value: String, action: Callable, primary := false, parent: Containe
 func _show_entry(message := "") -> void:
 	_layout("房间采集", message)
 	if _checking:
+		_label("允许使用相机后，就可以开始拍摄房间。")
 		_button("检查相机权限", func(): enter(_config, _bridge, _sync), true)
 	elif _keychain and _bridge:
+		if message.is_empty():
+			_label("先连接电脑：在电脑端打开配对资料，把内容粘贴到手机，就能看到房间清单并开始拍摄。")
 		_button("连接电脑", _show_setup, true)
 	elif message.is_empty():
 		_label("此设备无法使用房间采集。")
 
 func _show_setup() -> void:
 	_layout("连接电脑", _notice)
+	_label("在电脑端打开配对资料，复制内容粘贴到下面，再点「核对短码」。")
 	_setup_host = LineEdit.new()
 	_setup_host.placeholder_text = "电脑地址"
+	_setup_host.custom_minimum_size.y = 48
 	_content.add_child(_setup_host)
 	_setup_payload = TextEdit.new()
 	_setup_payload.placeholder_text = "粘贴电脑配对资料和房间清单"
-	_setup_payload.custom_minimum_size.y = 108
+	_setup_payload.custom_minimum_size.y = 132
 	_content.add_child(_setup_payload)
 	_button("核对短码", _prepare_pairing, true)
+	_button("返回", func(): _show_entry())
 
 func _prepare_pairing() -> void:
 	var data: Variant = JSON.parse_string(_setup_payload.text)

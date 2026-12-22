@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Fonts = preload("res://ui/fonts.gd")
 const STAGE := Color("#161b27")
 const SURFACE := Color("#f7efe0")
 const SUNKEN := Color("#d9ccb6")
@@ -13,10 +14,8 @@ const EDGE := 12
 
 static func skin() -> Theme:
 	var result := Theme.new()
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Segoe UI", "PingFang SC", "Microsoft YaHei"])
-	result.default_font = font
-	result.default_font_size = 14
+	result.default_font = Fonts.regular()
+	result.default_font_size = 15
 	result.set_constant("separation", "VBoxContainer", 8)
 	result.set_constant("separation", "HBoxContainer", 8)
 	result.set_color("font_color", "Label", INK)

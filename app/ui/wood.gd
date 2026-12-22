@@ -1,5 +1,7 @@
 extends Theme
 
+const Fonts = preload("res://ui/fonts.gd")
+
 const COLORS = {
 	"stage":["161b27","0d111c"],"surface":["f7efe0","2b211a"],"sunken":["d9ccb6","4a3b2f"],
 	"ink":["3a281b","f3e4cc"],"sub":["6b5240","c2a785"],"line":["5a3d27","120c08"],
@@ -10,9 +12,7 @@ const COLORS = {
 
 func _init(night := false):
 	for key in COLORS: set_color(key,"Wood",Color(COLORS[key][int(night)]))
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Segoe UI","PingFang SC","Microsoft YaHei","Microsoft YaHei UI"])
-	default_font = font
+	default_font = Fonts.regular()
 	default_font_size = 14
 	for i in 9: set_constant("sp%d"%(i+1),"Wood",2*i+2)
 	var focus = box("surface",4,2)
