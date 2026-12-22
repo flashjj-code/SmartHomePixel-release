@@ -7,8 +7,8 @@ import simd
 
 @available(iOS 16.0, *)
 @objc(SHRoomPlanBridge)
-final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDelegate {
-    @objc var event: ((String, NSArray) -> Void)?
+public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDelegate {
+    @objc public var event: ((String, NSArray) -> Void)?
 
     private struct Scan {
         let id: String
@@ -33,7 +33,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
     private let work = DispatchQueue(label: "smarthome.room.geometry", qos: .utility)
     private var requestingPermission = false
 
-    override init() {
+    public override init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(handleBackground),
             name: UIApplication.willResignActiveNotification, object: nil)
@@ -41,7 +41,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    @objc func checkCapability() -> NSDictionary {
+    @objc public func checkCapability() -> NSDictionary {
         guard RoomCaptureSession.isSupported else { return ["supported": false, "code": 1001] }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: return ["supported": true, "code": 0]
@@ -61,7 +61,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
     }
 
     @objc(startRoomScan:room:share:)
-    func startRoomScan(_ homeID: String, room: String, share: Bool) -> Int {
+    public func startRoomScan(_ homeID: String, room: String, share: Bool) -> Int {
         let capability = checkCapability()["code"] as? Int ?? 1001
         guard capability == 0 else { return capability }
         guard active == nil, Self.safeID(homeID), Self.safeID(room) else { return 1003 }
@@ -110,7 +110,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
         }
     }
 
-    @objc func pauseAndAbortRoom() -> Int {
+    @objc public func pauseAndAbortRoom() -> Int {
         guard let scan = active else { return 1003 }
         active = nil
         scan.capture.delegate = nil
@@ -122,7 +122,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
         return 0
     }
 
-    @objc func finishRoomScan() -> NSDictionary {
+    @objc public func finishRoomScan() -> NSDictionary {
         guard var scan = active, scan.closed, !scan.finishing else { return ["code": 1003] }
         scan.finishing = true
         active = scan
@@ -142,16 +142,16 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
         }
     }
 
-    func sessionWasInterrupted(_ session: ARSession) {
+    public func sessionWasInterrupted(_ session: ARSession) {
         guard let scan = active, scan.capture.arSession === session else { return }
         _ = pauseAndAbortRoom()
     }
 
-    func session(_ session: ARSession, didFailWithError error: Error) {
+    public func session(_ session: ARSession, didFailWithError error: Error) {
         sessionWasInterrupted(session)
     }
 
-    func session(_ session: ARSession, didUpdate frame: ARFrame) {
+    public func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard var scan = active, !scan.finishing, scan.capture.arSession === session else { return }
         scan.recorder.submit(frame.capturedImage, timestamp: frame.timestamp)
         let forward = frame.camera.transform.columns.2
@@ -166,7 +166,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
         active = scan
     }
 
-    func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
+    public func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
         DispatchQueue.main.async { [weak self, weak session] in
             guard let self, let session, var scan = self.active, scan.capture === session,
                   !scan.finishing else { return }
@@ -181,7 +181,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
         }
     }
 
-    func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
+    public func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
         DispatchQueue.main.async { [weak self, weak session] in
             guard let self, let session, let scan = self.active, scan.capture === session else { return }
             if error != nil || !scan.finishing {
@@ -221,7 +221,7 @@ final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDeleg
     }
 
     @objc(buildMergedStructure:)
-    func buildMergedStructure(_ roomIDs: [String]) -> NSDictionary {
+    public func buildMergedStructure(_ roomIDs: [String]) -> NSDictionary {
         guard active == nil else { return ["code": 1003] }
         guard #available(iOS 17.0, *) else { return fallback() }
         let input = roomIDs.compactMap { rooms[$0] }

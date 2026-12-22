@@ -4,15 +4,15 @@ import UIKit
 import dnssd
 
 @objc(SHBonjourBridge)
-final class BonjourBridge: NSObject, NetServiceDelegate {
-    @objc var event: ((String, NSArray) -> Void)?
+public final class BonjourBridge: NSObject, NetServiceDelegate {
+    @objc public var event: ((String, NSArray) -> Void)?
     private let queue = DispatchQueue(label: "smarthome.bonjour")
     private var browser: NWBrowser?
     private var serviceType: String?
     private var peers: [String: NWBrowser.Result] = [:]
     private var resolutions: [String: NetService] = [:]
 
-    override init() {
+    public override init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(suspend),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -23,14 +23,14 @@ final class BonjourBridge: NSObject, NetServiceDelegate {
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc(startBrowse:)
-    func startBrowse(_ type: String) -> Int {
+    public func startBrowse(_ type: String) -> Int {
         guard type == "_smarthome._tcp" else { return 3002 }
         serviceType = type
         resume()
         return 0
     }
 
-    @objc func stopBrowse() {
+    @objc public func stopBrowse() {
         serviceType = nil
         suspend()
     }
@@ -91,7 +91,7 @@ final class BonjourBridge: NSObject, NetServiceDelegate {
     }
 
     @objc(resolvePeer:)
-    func resolvePeer(_ id: String) -> Int {
+    public func resolvePeer(_ id: String) -> Int {
         guard let result = peers[id],
               case .service(let name, let type, let domain, _) = result.endpoint else { return 3002 }
         if resolutions[id] != nil { return 0 }
@@ -102,13 +102,13 @@ final class BonjourBridge: NSObject, NetServiceDelegate {
         return 0
     }
 
-    func netServiceDidResolveAddress(_ sender: NetService) {
+    public func netServiceDidResolveAddress(_ sender: NetService) {
         guard let id = finishResolution(sender), let result = peers[id],
               let host = sender.hostName, sender.port > 0 else { return }
         event?("peer_found", [id, sender.name, host, sender.port, txt(result)])
     }
 
-    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+    public func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         if let id = finishResolution(sender) { event?("peer_resolve_failed", [id, 3002]) }
     }
 

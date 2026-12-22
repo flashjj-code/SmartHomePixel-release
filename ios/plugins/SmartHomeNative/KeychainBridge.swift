@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 @objc(SHKeychainBridge)
-final class KeychainBridge: NSObject {
+public final class KeychainBridge: NSObject {
     private func query(_ service: String, _ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
@@ -11,7 +11,7 @@ final class KeychainBridge: NSObject {
     }
 
     @objc(setSecret:account:value:)
-    func setSecret(_ service: String, account: String, value: String) -> Int {
+    public func setSecret(_ service: String, account: String, value: String) -> Int {
         guard !service.isEmpty, !account.isEmpty else { return 2002 }
         let match = query(service, account)
         let attributes: [String: Any] = [
@@ -29,7 +29,7 @@ final class KeychainBridge: NSObject {
     }
 
     @objc(getSecret:account:)
-    func getSecret(_ service: String, account: String) -> NSDictionary {
+    public func getSecret(_ service: String, account: String) -> NSDictionary {
         var match = query(service, account)
         match[kSecReturnData as String] = true
         match[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -42,7 +42,7 @@ final class KeychainBridge: NSObject {
     }
 
     @objc(deleteSecret:account:)
-    func deleteSecret(_ service: String, account: String) -> Int {
+    public func deleteSecret(_ service: String, account: String) -> Int {
         switch SecItemDelete(query(service, account) as CFDictionary) {
         case errSecSuccess: return 0
         case errSecItemNotFound: return 2001
