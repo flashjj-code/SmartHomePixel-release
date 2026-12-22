@@ -74,6 +74,15 @@ func run() -> void:
 		rooms["room%02d" % (i + 1)] = "房间%02d" % (i + 1)
 	pc.ws.import_catalog({"name": "云端隔离家庭", "rooms": rooms, "devices": []})
 	await frames(4)
+	write_file("harness-started.txt", "started")
+	# Wait until the workflow signals that the simulator is ready to scan, so the
+	# 180-second pairing QR TTL starts close to the phone scan.
+	var wait_start := Time.get_ticks_msec()
+	while not FileAccess.file_exists(out_dir.path_join("trigger")) and Time.get_ticks_msec() - wait_start < timeout_sec * 1000:
+		if not stop_file.is_empty() and FileAccess.file_exists(stop_file):
+			quit(0)
+			return
+		await create_timer(0.05).timeout
 	var ok := false
 	if mode == "valid":
 		ok = await make_qr(pc, "qr_expired.png")
