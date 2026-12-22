@@ -24,5 +24,5 @@
 | [design/UI-DESIGN-TOKENS.md](design/UI-DESIGN-TOKENS.md) | 设计令牌表（白天值、夜晚值、用途）和 5 类组件视觉规范，供 Godot 4 主题 1:1 复刻。 |
 | [art-sample/](art-sample/) | 客厅 HD-2D 像素定妆图（`living-room-day.png` 白天、`living-room-night.png` 夜晚，2720×1530），作为 UI 原型与定稿页的底图。 |
 | [M7 iOS CI](qa/m7-ios-ci.md) | GitHub 云 macOS 上构建原生插件、arm64 模拟器引擎与无签名 iOS 导出的 workflow 说明、1.0.0/1.0.2/1.0.3 全绿记录与验证边界。 |
-| [M7 iPhone 房间采集修复](qa/m7-ios-ui-fix.md) | 1.0.3：应用内扫码连接电脑与全部错误重试、无衬线字体、连接页设计令牌、竖横屏支持；iPhone 13 Pro 3 次冷启动、短码空/错/有效、相机拒绝页、模拟电脑完整流程与横屏验收证据。 |
+| [M7 iPhone 房间采集修复](qa/m7-ios-ui-fix.md) | 1.0.3（电脑端基线 6f27aa4）：应用内扫码连接电脑与全部错误重试、无衬线字体、连接页设计令牌、竖横屏支持；iPhone 13 Pro 3 次冷启动/走查证据与隔离真实电脑端配对服务完整流程验收。 |
 | [M7-A PC 米家只读连接](qa/M7-A.md) | 记录登录、家庭设备同步、摆放保存、不保存退出、手机配对及隔离实测边界。 |
