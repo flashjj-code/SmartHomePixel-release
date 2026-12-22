@@ -1,4 +1,6 @@
 #import <Foundation/Foundation.h>
+#import <ARKit/ARKit.h>
+#import <RoomPlan/RoomPlan.h>
 #import "SmartHomeNative-Swift.h"
 
 #include "core/config/engine.h"
