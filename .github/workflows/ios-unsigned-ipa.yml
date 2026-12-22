@@ -89,8 +89,9 @@ jobs:
           set -euo pipefail
           "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/check_ios_entry.gd -- --capture 2>&1 | tee "$RUNNER_TEMP/phone-entry-check.log"
           grep -q '^PASS: phone entry font/layout/touch checks' "$RUNNER_TEMP/phone-entry-check.log"
-      - id: sim_smoke
-        name: Build arm64 simulator engine and run simulator smoke
+      - id: sim_engine
+        name: Build arm64 simulator engine
+        timeout-minutes: 25
         shell: bash
         run: |
           set -euo pipefail
@@ -101,15 +102,26 @@ jobs:
           sim_lib="$(find "$GODOT_SOURCE/bin" -maxdepth 2 -type f -name '*ios*template_release*simulator*.a' -print -quit)"
           test -n "$sim_lib"
           lipo -archs "$sim_lib" | grep -qw arm64
+          echo "SIM_LIB=$sim_lib" >> "$GITHUB_ENV"
+          echo "[sim-engine] built $sim_lib"
+      - id: sim_smoke
+        name: Run iOS simulator smoke
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           export_root="$RUNNER_TEMP/export"
           sim_slice="$export_root/SmartHomePixel.xcframework/ios-arm64_x86_64-simulator/libgodot.a"
           test -f "$sim_slice"
-          cp "$sim_lib" "$sim_slice"
+          test -n "${SIM_LIB:-}"
+          cp "$SIM_LIB" "$sim_slice"
           lipo -archs "$sim_slice"
+          echo "[smoke] building simulator app"
           xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 2>&1 | tee "$RUNNER_TEMP/xcodebuild-sim.log"
           sim_app="$(find "$RUNNER_TEMP/simdd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -type d -print -quit)"
           test -n "$sim_app"
+          echo "[smoke] booting simulator"
           udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; rows=[x for xs in d.values() for x in xs if "iPhone" in x["name"]]; rows.sort(key=lambda x: x["name"]); print(rows[0]["udid"])')"
           test -n "$udid"
           xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
@@ -119,6 +131,7 @@ jobs:
           mkdir -p "$smoke_dir"
           xcrun simctl uninstall "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
           xcrun simctl install "$udid" "$sim_app"
+          echo "[smoke] installed on $udid"
           run_smoke() {
             local tag="$1"
             local mode="$2"
