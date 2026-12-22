@@ -4,6 +4,9 @@ const Workspace = preload("workspace.gd")
 const Board = preload("pc_editor_mode.gd")
 const Pending = preload("pending_blocker.gd")
 const Review = preload("capture_review_wizard.gd")
+var connection
+var quit_action: Callable
+var closing = false
 var data_root = "user://pc"
 var ws
 var ui
@@ -23,6 +26,11 @@ var last_pending = 0
 var clock_scan = 0.0
 var board
 var link
+var sync_error = ""
+var components_ready = true
+var preparing = false
+var pending_action = ""
+var prepare_status
 var pin_label
 var shared = LanSyncServer.new()
 var gateway = MiHomeGateway.new()
@@ -50,8 +58,67 @@ func _ready():
 	ui.desktop = true
 	add_child(ui)
 	ui.action_requested.connect(action)
+	components_ready = data_root!="user://pc" or OS.get_name()!="Windows"
 	discover_homes()
+	if data_root=="user://pc": connection = preload("mijia_connection.gd").new(self)
 	open_home(homes.keys()[0])
+	if not components_ready: prepare_components(true)
+
+func request_components(operation):
+	if components_ready: return true
+	pending_action = operation
+	if not is_instance_valid(prepare_status):
+		prepare_status = ui.label_at(ui,"正在准备连接组件，可能需要几分钟，网络慢时更久。可继续使用其他功能",0,0,640,36,16)
+		prepare_status.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP,Control.PRESET_MODE_KEEP_SIZE)
+		prepare_status.position.y = 74
+		prepare_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		prepare_status.z_index = 7
+		prepare_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		prepare_status.add_theme_color_override("font_color",Color.WHITE)
+		var background = StyleBoxFlat.new()
+		background.bg_color = Color("#30251f")
+		prepare_status.add_theme_stylebox_override("normal",background)
+	if not preparing: prepare_components(false)
+	return false
+
+func prepare_components(check_only):
+	preparing = true
+	var args = ["-S",ProjectSettings.globalize_path("res://tools/pc_prepare.py")]
+	if check_only: args.append("--check")
+	var helper = OS.execute_with_pipe("python",args)
+	var result = "python"
+	if not helper.is_empty():
+		while OS.is_process_running(helper.pid):
+			await get_tree().create_timer(0.2).timeout
+		result = helper.stdio.get_line().strip_edges()
+	preparing = false
+	if check_only and result=="missing" and pending_action:
+		prepare_components(false)
+		return
+	if is_instance_valid(prepare_status):
+		prepare_status.queue_free()
+		prepare_status = null
+	var operation = pending_action
+	pending_action = ""
+	if result!="ok":
+		if not operation: return
+		match result:
+			"python","unsupported","": ui.notice("请检查 Python 3.12–3.14（64 位）及 PATH 后重试")
+			"download": ui.notice("组件下载或校验失败，请检查网络和 pip 后再点一次")
+			"storage": ui.notice("无法保存组件，请检查项目目录的写入权限和剩余空间后重试")
+			_: ui.notice("组件安装失败，请检查 pip 和磁盘空间后再点一次")
+		return
+	components_ready = true
+	connection.restore()
+	if not link: start_sync()
+	if not operation: return
+	if editing or ui.modal.visible:
+		ui.notice("组件已就绪，请返回后再点一次")
+		return
+	match operation:
+		"pair": pair_phone()
+		"account": account()
+		"sync": sync_live()
 
 func discover_homes():
 	var response = gateway.cloud.request("/v2/homeroom/gethome",{})
@@ -66,11 +133,14 @@ func discover_homes():
 		for id in DirAccess.get_directories_at(folder):
 			if homes.has(id) or not LanSyncServer._safe_component(id): continue
 			var loaded = DualSlotStore.new(data_root).load_home(id)
-			homes[id] = loaded.home.home_name if loaded.ok else "本地家庭"
+			if loaded.ok:
+				homes[id] = loaded.home.home_name
+				shared.configure_home(id,int(loaded.home.map_version),data_root.path_join("published/homes").path_join(id))
+			elif not connection and data_root!="user://pc": homes[id] = "本地家庭"
 	if homes.is_empty(): homes["local"] = "本地家庭"
 
 func _notification(what):
-	if what==NOTIFICATION_WM_CLOSE_REQUEST and ws and can_exit(): get_tree().quit()
+	if what==NOTIFICATION_WM_CLOSE_REQUEST and (not ws or can_exit()): get_tree().quit()
 
 func set_night(value):
 	if not editing: use_night = value
@@ -139,7 +209,7 @@ func device_message(id,text="",duration=0):
 		y += 42
 
 func write_property(id,key,value):
-	if editing or ws.pending() or ws.busy: return
+	if connection or editing or ws.pending() or ws.busy: return
 	var d = ws.find("device",id)
 	if d.is_empty() or d.get("pending",false) or state_for(d).get("offline",false): return
 	var slot = JSON.stringify([id,key])
@@ -194,6 +264,12 @@ func verify_due():
 		update_metrics(job.id)
 
 func open_home(id):
+	selected = ""
+	placing = ""
+	location = []
+	target = ""
+	reading = false
+	editing = false
 	checks.clear()
 	waiting_for.clear()
 	for device in messages.keys(): device_message(device)
@@ -203,7 +279,7 @@ func open_home(id):
 	states = runtime[id]
 	shared.homes.merge(ws.server.homes,true)
 	ws.server = shared
-	if not link and data_root=="user://pc": start_sync()
+	if components_ready and not link and data_root=="user://pc": start_sync()
 	review = Review.new(ws)
 	review.scan()
 	room_id = ws.rooms()[0].room_id
@@ -214,11 +290,12 @@ func open_home(id):
 		ui.recovered(Time.get_time_string_from_unix_time(utc+28800).left(5),rec.room_count,rec.furniture_count,rec.device_count)
 
 func _process(delta):
+	if closing: return
 	if checks: verify_due()
 	for device in messages.keys():
 		var expiry = messages[device].until
 		if expiry and Time.get_ticks_msec()>=expiry: device_message(device)
-	if not ws or ws.busy: return
+	if not ws or ws.busy or (connection and connection.running): return
 	if is_instance_valid(preview_area) and not preview.running():
 		var image = preview.result()
 		if image: preview_area.texture = ImageTexture.create_from_image(image)
@@ -242,13 +319,15 @@ func _process(delta):
 		if old!=review.queue.size(): refresh()
 
 func can_exit():
+	if closing: return false
 	if not ws: return true
-	if ws.busy or ws.pending(): return false
+	if connection and connection.running: connection.cancel()
+	if ws.busy or (ws.pending() and not ws.live()): return false
 	if ws.failed:
 		destination = "close"
 		return ui.request_exit(false,true)
-	if editing or ws.home.has_unpublished_user_edits:
-		ui.dialog("退出应用","保存并发布当前家庭的改动？",["保存并退出","取消"])
+	if editing or (ws.home.has_unpublished_user_edits and not ws.live()):
+		ui.dialog("退出应用","保存当前家庭的改动？" if ws.pending() else "保存并发布当前家庭的改动？",["保存并退出","取消","不保存退出"])
 		return false
 	ws.store.release_editor_lock(ws.home.home_id)
 	return true
@@ -258,7 +337,11 @@ func action(key):
 		"取消配对":
 			link.cancel()
 			pin_label = null
-		"同步设备": await sync_devices()
+		"同步设备","扫码登录","导入本机会话":
+			if connection: await connection.connect_account(key)
+			else: await sync_devices()
+		"取消连接": connection.cancel()
+		"重试连接": await connection.connect_account(connection.last_mode)
 		"放置":
 			var d = ws.pending()[0]
 			resume_editing = editing
@@ -270,13 +353,24 @@ func action(key):
 			if not ws.save(): ui.request_exit(false,true)
 			else:
 				clear_notice()
-				if ws.home.undo_stack.get("system_dirty",false) and not ws.home.has_unpublished_user_edits and ws.pending().is_empty():
+				if not editing:
+					ws.before_edit = ws.home.duplicate(true)
+				if not editing and ws.home.undo_stack.get("system_dirty",false) and not ws.home.has_unpublished_user_edits and ws.pending().is_empty():
 					if not await ws.publish(): ui.dialog("发布失败","已保留本地改动",["重试发布"])
 				refresh()
 		"放弃改动并退出":
 			ws.store.release_editor_lock(ws.home.home_id)
 			open_home(ws.home.home_id)
 			await leave(destination)
+		"不保存退出":
+			if closing: return
+			if not ws.discard_edits():
+				ui.dialog("无法放弃改动","已保留当前草稿",["取消"])
+				return
+			closing = true
+			ws.store.release_editor_lock(ws.home.home_id)
+			if quit_action.is_valid(): quit_action.call()
+			else: get_tree().quit()
 		"保存并退出": await leave("close")
 		"确认切换": await leave(destination)
 		"知道了","取消": refresh()
@@ -291,18 +385,20 @@ func confirm_position():
 	if not ok:
 		ui.request_exit(false,true)
 		return
-	if ws.pending().is_empty() and not ws.home.has_unpublished_user_edits:
+	if not editing:
+		ws.before_edit = ws.home.duplicate(true)
+	if not editing and ws.pending().is_empty() and not ws.home.has_unpublished_user_edits:
 		if await ws.publish(): ui.notice("设备位置已确认，手机打开后更新地图")
 		else: ui.dialog("发布失败","已保留本地改动",["重试发布"])
 	refresh()
 
 func leave(to=""):
-	if ws.busy or ws.pending(): return
+	if ws.busy or (ws.pending() and not ws.live()): return
 	destination = to
 	if ws.failed:
 		ui.request_exit(false,true)
 		return
-	if not await ws.publish():
+	if not (ws.save() if ws.pending() else await ws.publish()):
 		if ws.failed: ui.request_exit(false,true)
 		else: ui.dialog("发布失败","已保留本地改动",["重试发布","取消"])
 		return
@@ -315,9 +411,13 @@ func leave(to=""):
 			get_tree().quit()
 			return
 		open_home(to)
-	else: refresh()
+	else:
+		ws.before_edit = ws.home.duplicate(true)
+		refresh()
 
 func enter():
+	if not editing and not ws.failed:
+		ws.before_edit = ws.home.duplicate(true)
 	editing = true
 	refresh()
 
@@ -344,7 +444,7 @@ func refresh():
 	last_pending = ws.pending().size()
 	board = null
 	published = null
-	if editing:
+	if editing or (last_pending and ws.live()):
 		board = Board.new()
 		board.pc = self
 		ui.put(layer,board,226,74,1048,570)
@@ -353,8 +453,9 @@ func refresh():
 		published.name = "PublishedMap"
 		ui.put(layer,published,226,74,1048,630)
 		published.setup(self)
-	if last_pending:
+	if last_pending and (not ws.live() or placing):
 		Pending.show(self)
+		if ws.live(): ui.button(layer,"取消放置",40,20,130,36,cancel_placement)
 		return
 	var bar = ui.panel(layer,16,14,1248,50)
 	var pick = ui.put(bar,OptionButton.new(),10,7,154,36)
@@ -364,7 +465,7 @@ func refresh():
 	pick.select(homes.keys().find(ws.home.home_id))
 	pick.item_selected.connect(func(i):
 		destination = homes.keys()[i]
-		if editing: ui.dialog("切换家庭","保存并发布当前家庭的改动？",["确认切换","取消"])
+		if editing: ui.dialog("切换家庭","保存当前家庭的改动？" if ws.pending() else "保存并发布当前家庭的改动？",["确认切换","取消"])
 		else: leave(destination))
 	if not editing: ui.button(bar,"夜晚" if night else "白天",176,7,78,36,func(): ui.flip(); refresh())
 	ui.button(bar,"%d 个房间待核对"%review.queue.size(),266,7,164,36,show_review).disabled = review.queue.is_empty()
@@ -376,7 +477,8 @@ func refresh():
 		ui.button(bar,"完成编辑",1098,7,140,36,leave,"accent")
 		tools()
 	else:
-		ui.button(bar,"米家账号",684,7,118,36,account)
+		if connection: ui.button(bar,"同步设备",554,7,118,36,sync_live)
+		ui.button(bar,"连接米家" if connection else "米家账号",684,7,118,36,account)
 		ui.button(bar,"精简动画" if reduced else "完整动画",816,7,110,36,func(): set_reduced(not reduced); refresh())
 		ui.button(bar,"配对手机",937,7,142,36,pair_phone)
 		ui.button(bar,"进入编辑",1098,7,140,36,enter,"accent")
@@ -384,7 +486,16 @@ func refresh():
 	if ws.failed: ui.notice("自动保存失败")
 	if reading: draw_review()
 
+func sync_live():
+	if not request_components("sync"): return
+	if gateway.credentials: await connection.connect_account("同步设备")
+	else: account()
+
 func account():
+	if not request_components("account"): return
+	if connection:
+		ui.dialog("连接米家","已连接" if gateway.credentials else "尚未登录",["扫码登录","导入本机会话","同步设备","取消"])
+		return
 	ui.dialog("米家账号","已连接" if gateway.credentials else "尚未登录",["同步设备","取消"])
 
 func sync_devices():
@@ -444,9 +555,10 @@ func sidebar():
 			for item in ws.items(t):
 				if item.room_id!=r.room_id: continue
 				var id = item[ws.keys[t]]
-				var btn = ui.button(list,item.name,0,0,166,38,choose.bind(t,id),"accent" if id==selected else "surface",14,0)
+				var btn = ui.button(list,("待放置 · " if item.get("pending",false) else "")+item.name,0,0,166,38,choose.bind(t,id),"accent" if id==selected else "surface",14,0)
 				btn.custom_minimum_size = Vector2(166,38)
-				if not editing:
+				btn.clip_text = true
+				if not editing and not item.get("pending",false) and not ws.live():
 					btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 					var label = ui.label_at(btn,device_metric(id),98,0,64,38,13,"sub")
 					label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -463,8 +575,21 @@ func clear_notice():
 	if ui.fade: ui.fade.kill()
 	ui.toast.hide()
 
+func cancel_placement():
+	placing = ""
+	location = []
+	editing = resume_editing
+	refresh()
+
 func choose(t,id,_point=Vector2.ZERO):
 	var item = ws.find(t,id)
+	if t=="device" and item.get("pending",false):
+		resume_editing = editing
+		editing = true
+		placing = id
+		target = "" if item.get("unassigned",false) else item.room_id
+		refresh()
+		return
 	if editing:
 		selected = id
 		kind = t
@@ -479,11 +604,28 @@ func tools():
 	var dock = ui.panel(layer,238,650,1026,54)
 	var labels = ["门","窗","家具","灯具","设备"]
 	for i in labels.size():
-		ui.button(dock,"＋ "+labels[i],8+i*110,9,102,36,add_item.bind(["opening","opening","furniture","fixture","device"][i],labels[i]))
+		if ws.live() and i==4: continue
+		var add = add_item.bind(["opening","opening","furniture","fixture","device"][i],labels[i])
+		ui.button(dock,"＋ "+labels[i],8+i*110,9,102,36,name_furniture if i==2 and connection else add)
 	ui.button(dock,"旋转",604,9,92,36,rotate_item).disabled = selected==""
 	ui.button(dock,"删除",704,9,92,36,remove_item).disabled = selected==""
 	if selected!="" and kind=="device":
 		ui.button(dock,"控制灯具开关",814,9,200,36,bind_menu,"accent")
+
+func name_furniture():
+	ui.dialog("添加家具","",["取消"])
+	var panel = ui.modal.get_children().back()
+	var field = ui.put(panel,LineEdit.new(),18,50,264,38)
+	field.placeholder_text = "家具名称"
+	field.max_length = 32
+	field.grab_focus()
+	var save = func():
+		var title = field.text.strip_edges()
+		if title:
+			ui.modal.hide()
+			add_item("furniture",title)
+	ui.button(panel,"添加",176,10,104,32,save,"accent")
+	field.text_submitted.connect(func(_text): save.call())
 
 func bind_menu():
 	var d = ws.find("device",selected)
@@ -532,8 +674,15 @@ func history(redo):
 	refresh()
 
 func _input(event):
-	if not ws or not event is InputEventKey or not event.pressed or event.echo: return
-	if ws.pending() or ui.modal.visible or ws.busy:
+	if closing or not ws or not event is InputEventKey or not event.pressed or event.echo: return
+	if ui.modal.visible:
+		if event.keycode==KEY_ESCAPE:
+			if connection and connection.running: ui.finish("取消连接")
+			elif is_instance_valid(pin_label): ui.finish("取消配对")
+			else: ui.modal.hide()
+			get_viewport().set_input_as_handled()
+		return
+	if placing or (ws.pending() and not ws.live()) or ws.busy:
 		get_viewport().set_input_as_handled()
 		return
 	if event.keycode==KEY_ESCAPE:
@@ -548,8 +697,7 @@ func _input(event):
 
 func show_review():
 	reading = true
-	editing = true
-	refresh()
+	enter()
 
 func select_scan(index):
 	var chosen = review.queue.pop_at(index)
@@ -658,27 +806,41 @@ func accept_review():
 func start_sync():
 	link = preload("pc_sync.gd").new()
 	add_child(link)
+	link.storage_failed.connect(func():
+		ui.modal.hide()
+		pin_label = null
+		ui.notice("未能保存手机凭据，请检查 Windows 凭据管理器后重新扫码"))
 	if not link.start(ws,data_root!="user://pc"):
+		sync_error = link.startup_error
 		link.queue_free()
 		link = null
 
 func pair_phone():
+	if not request_components("pair"): return
 	if not link: start_sync()
 	if not link:
-		ui.notice("配对服务启动失败")
+		ui.notice(sync_error)
 		return
-	var qr = link.begin()
+	var names = {}
+	for r in ws.rooms(): names[r.room_id] = r.name
+	var qr = link.begin(ws.home.home_id,names)
 	if not qr:
-		ui.notice("二维码生成失败")
+		ui.notice("二维码生成失败，请检查二维码组件和房间数量后重试")
 		return
+	var p = show_qr(qr,"配对手机","取消配对")
+	pin_label = ui.label_at(p,"等待手机扫码",20,548,510,44,24)
+	pin_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+func show_qr(qr,title,cancel_label):
 	for child in ui.modal.get_children(): child.queue_free()
 	ui.modal.show()
 	var p = ui.panel(ui.modal,365,32,550,656)
-	ui.label_at(p,"配对手机",22,12,504,32,16)
-	var side = qr.get_width()
+	ui.modal.hidden.connect(p.queue_free,CONNECT_ONE_SHOT)
+	ui.label_at(p,title,22,12,504,32,16)
+	var side = mini(484,qr.get_width())
 	var image = ui.put(p,TextureRect.new(),(550-side)/2,52,side,side)
+	image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	image.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	image.texture = ImageTexture.create_from_image(qr)
-	pin_label = ui.label_at(p,"等待手机扫码",20,548,510,44,24)
-	pin_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ui.button(p,"取消配对",174,604,202,36,ui.finish.bind("取消配对"))
+	ui.button(p,cancel_label,174,604,202,36,ui.finish.bind(cancel_label))
+	return p

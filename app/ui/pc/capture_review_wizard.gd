@@ -82,7 +82,9 @@ func scan():
 		if not pack is Dictionary or not pack.get("rooms") is Array: continue
 		for room in pack.rooms:
 			if not valid_room(room) and not (not FileAccess.file_exists(path) and room.get("unclosed",false)): continue
-			if not ws.find("room",room.room_id).is_empty(): continue
+			var existing = ws.find("room",room.room_id)
+			if existing and not existing.get("placeholder",false): continue
+			if existing: room.name = existing.name
 			room.fallback = pack.get("fallback",false)
 			room.capture = id
 			queue.append(room)
@@ -124,6 +126,8 @@ func accept():
 	var mask = 1
 	var used = ws.rooms().map(func(r): return int(r.room_mask_id))
 	while mask in used: mask+=1
+	var prior = ws.find("room",raw.room_id)
+	if prior: mask = prior.room_mask_id
 	if mask>255: return false
 	var room = {"room_id":raw.room_id,"name":raw.get("name","新房间"),"room_mask_id":mask,
 		"polygon_cm":raw.polygon_cm.map(shifted)}

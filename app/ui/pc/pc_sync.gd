@@ -1,5 +1,7 @@
 extends Node
 
+signal storage_failed
+
 const Auth = preload("res://core/sync/request_auth.gd")
 var uploads = {}
 var auth = Auth.new()
@@ -18,43 +20,59 @@ var pc_id = ""
 var der = PackedByteArray()
 var broadcast = {}
 var announced = ""
+var hostname = ""
+var startup_error = ""
 
 func platform(req):
-	var child = OS.execute_with_pipe("python",[ProjectSettings.globalize_path("res://tools/pc_platform.py")])
-	if child.is_empty(): return {}
+	var child = OS.execute_with_pipe("python",["-S",ProjectSettings.globalize_path("res://tools/pc_platform.py")])
+	if child.is_empty(): return {"error":"bridge"}
 	child.stdio.store_line(JSON.stringify(req))
 	child.stdio.flush()
 	var line = child.stdio.get_line()
-	if line.is_empty(): return {}
+	if line.is_empty(): return {"error":"bridge"}
 	var result = JSON.parse_string(line)
-	return result if result is Dictionary else {}
+	return result if result is Dictionary else {"error":"bridge"}
 
 func start(ws,local_only=false):
 	test = local_only
 	server = ws.server
 	var identity = platform({"cmd":"identity","test":test})
-	if not identity.has("key"): return false
+	if not identity.has("key") or not identity.has("cert"):
+		match identity.get("error",""):
+			"dependency": startup_error = "缺少配对组件，请联网后重新启动智能家居"
+			"invalid": startup_error = "配对身份数据无法解析，请保留原凭据并联系维护人员"
+			"credential": startup_error = "无法读取或创建配对身份，请检查 Windows 凭据管理器后重试"
+			_: startup_error = "配对助手未响应，请检查 Python 并重新启动智能家居"
+		return false
 	var cert = X509Certificate.new()
 	var key = CryptoKey.new()
-	if cert.load_from_string(identity.cert)!=OK or key.load_from_string(identity.key)!=OK: return false
+	if cert.load_from_string(identity.cert)!=OK or key.load_from_string(identity.key)!=OK:
+		startup_error = "配对证书或密钥无法加载，请保留原凭据并联系维护人员"
+		return false
 	options = TLSOptions.server(key,cert)
 	der = Marshalls.base64_to_raw(identity.cert.split("-----")[2].replace("\n","").replace("\r",""))
 	pc_id = LanPairing.cert_fingerprint(der).left(16)
+	hostname = "localhost" if test else identity.get("host",pc_id+".local")
 	protocol = PairProtocol.new(pc_id,der)
 	while port<=48290:
 		if listener.listen(port,"127.0.0.1" if test else "*")==OK:
 			if not test:
-				broadcast = OS.execute_with_pipe("python",[ProjectSettings.globalize_path("res://tools/pc_bonjour.py")])
+				broadcast = OS.execute_with_pipe("python",["-S",ProjectSettings.globalize_path("res://tools/pc_bonjour.py")])
 			return true
 		port+=1
+	startup_error = "配对端口 48271–48290 均不可用，请检查是否重复启动"
 	return false
 
-func begin():
+func begin(home_id="",rooms={}):
 	cancel()
 	session = protocol.begin()
 	var payload = LanPairing.qr_payload(pc_id,port,der,session.challenge,session.sid)
+	if home_id:
+		payload = {"home_id":home_id,"rooms":rooms,"qr":payload,"host":hostname}
 	var encoded = platform({"cmd":"qr","data":payload})
-	if not encoded.has("png"): return null
+	if not encoded.has("png"):
+		cancel()
+		return null
 	var image = Image.new()
 	if image.load_png_from_buffer(Marshalls.base64_to_raw(encoded.png))!=OK: return null
 	return image
@@ -71,7 +89,7 @@ func _process(_delta):
 	if broadcast and OS.is_process_running(broadcast.pid):
 		var txt = server.bonjour_txt(pc_id,LanPairing.cert_fingerprint(der))
 		if announced!=txt.homes_ver:
-			broadcast.stdio.store_line(JSON.stringify({"type":LanSyncServer.SERVICE_TYPE,"port":port,"txt":txt}))
+			broadcast.stdio.store_line(JSON.stringify({"host":hostname,"type":LanSyncServer.SERVICE_TYPE,"port":port,"txt":txt}))
 			broadcast.stdio.flush()
 			announced = txt.homes_ver
 	if listener.is_connection_available() and clients.size()<8:
@@ -125,6 +143,7 @@ func route(method,path,headers,body):
 	var id = headers.get("x-sh-device","")
 	if not test and not auth.credentials.has(id) and LanSyncServer._safe_component(id):
 		var result = platform({"cmd":"load","id":id})
+		if result.has("error"): return [503,{"error":"credential_read_failed"}]
 		if result.has("token"): auth.credentials[id] = Marshalls.base64_to_raw(result.token)
 	if auth.verify_headers(method,path,headers,body,now)!="": return [401,{}]
 	var versions = {}
@@ -216,7 +235,10 @@ func pair(path,obj,now):
 	var result = protocol.verify(session.sid,proof,"",pending.device,pending.nonce,now)
 	if result.is_empty(): return [403,{}]
 	var token = Marshalls.raw_to_base64(result.lan_bind_token)
-	if not test and not platform({"cmd":"save","id":pending.device,"token":token}).get("ok",false): return [503,{}]
+	if not test and not platform({"cmd":"save","id":pending.device,"token":token}).get("ok",false):
+		cancel()
+		storage_failed.emit()
+		return [503,{"error":"credential_save_failed"}]
 	auth.credentials[pending.device] = result.lan_bind_token
 	paired = true
 	return [200,{"lan_bind_token":token,"server_mac":Marshalls.raw_to_base64(result.server_mac)}]

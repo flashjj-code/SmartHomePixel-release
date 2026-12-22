@@ -4,6 +4,7 @@
 
 | 文档 | 一句话说明 |
 |---|---|
+| [qa/M7-PC-PAIRING.md](qa/M7-PC-PAIRING.md) | Windows 连接组件的后台准备与等待提示、首次防火墙询问、配对凭据与隔离验收。 |
 | [REQUIREMENTS-BASELINE.md](REQUIREMENTS-BASELINE.md) | 归档经主人确认的 Q1–Q70 完整需求基线（来源于原始交接记录与 Orca Item 264，不含未批准的竞品建议）。 |
 | [ARCHITECTURE-DECISIONS.md](ARCHITECTURE-DECISIONS.md) | 记录 SOP 第 3 步双盲架构规划合并统一基线与主人 2026-12-20 三项拍板决议（iPhone 纯采集模式、Godot 4 + iOS 薄 Swift 插件、双端独立米家登录与 MiHomeGateway 第 5 步前置实测）。 |
 | [MIJIA-API-SPIKE-REPORT.md](MIJIA-API-SPIKE-REPORT.md) | 归档 SOP 第 5 步真实账号（4 家庭 / 15 房间 / 127 设备 / 83 model）米家协议实测结论、6s 超时与无官方 MQTT 推送证据、HA 许可/回调红线核查及实测错误码清单。 |
@@ -24,3 +25,4 @@
 | [art-sample/](art-sample/) | 客厅 HD-2D 像素定妆图（`living-room-day.png` 白天、`living-room-night.png` 夜晚，2720×1530），作为 UI 原型与定稿页的底图。 |
 | [M7 iOS CI](qa/m7-ios-ci.md) | GitHub 云 macOS 上构建原生插件、arm64 模拟器引擎与无签名 iOS 导出的 workflow 说明、1.0.0/1.0.2/1.0.3 全绿记录与验证边界。 |
 | [M7 iPhone 房间采集修复](qa/m7-ios-ui-fix.md) | 1.0.3：应用内扫码连接电脑与全部错误重试、无衬线字体、连接页设计令牌、竖横屏支持；iPhone 13 Pro 3 次冷启动、短码空/错/有效、相机拒绝页、模拟电脑完整流程与横屏验收证据。 |
+| [M7-A PC 米家只读连接](qa/M7-A.md) | 记录登录、家庭设备同步、摆放保存、不保存退出、手机配对及隔离实测边界。 |

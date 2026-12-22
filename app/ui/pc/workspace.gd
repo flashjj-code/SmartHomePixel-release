@@ -18,6 +18,7 @@ var failed := false
 var busy := false
 var baker := RoomBaseBaker.new()
 var baked := {}
+var before_edit := {}
 
 func _init(path,id):
 	root = path
@@ -39,6 +40,7 @@ func _init(path,id):
 	server.configure_home(id,int(home.map_version)-int(home.undo_stack.get("publishing",false)),directory)
 	if home.undo_stack.get("publishing",false):
 		complete_stage()
+	before_edit = home.duplicate(true)
 
 func rooms():
 	return home.floors[0].rooms
@@ -136,7 +138,7 @@ func commit(changes):
 	return dirty(changes)
 
 func blocked():
-	return busy or not pending().is_empty() or home.undo_stack.get("publishing",false)
+	return busy or (not live() and not pending().is_empty()) or home.undo_stack.get("publishing",false)
 
 func dirty(changes):
 	home.has_unpublished_user_edits = true
@@ -237,6 +239,7 @@ func reconcile(inventory):
 		if room=="": room = d.get("room_id","")
 		if not d.has("position_cm"): d.position_cm = [0,0]
 		convert_positions(d,false)
+		if live(): prior.erase("model")
 		d.merge(prior,true)
 		if d.get("unassigned",false) and prior and inside(prior.room_id,prior.position_cm,15):
 			room = prior.room_id
@@ -336,4 +339,56 @@ func complete_stage():
 	server.configure_home(home.home_id,home.map_version,directory)
 	home.undo_stack.merge({"publishing":false,"dirty":{},"system_dirty":false},true)
 	baked.clear()
-	return save()
+	if not save(): return false
+	before_edit = home.duplicate(true)
+	return true
+
+func discard_edits():
+	if busy or home.undo_stack.get("publishing",false) or before_edit.is_empty(): return false
+	if int(before_edit.map_version)!=int(home.map_version): return false
+	# Edits have already been autosaved. Commit only the previous state to the inactive slot.
+	if not store.save_snapshot(snapshot(before_edit)).ok: return false
+	home = before_edit.duplicate(true)
+	stack.from_dict(home.undo_stack)
+	return true
+
+func live():
+	return home.undo_stack.get("mijia",false)
+
+func import_catalog(entry):
+	if busy or failed: return false
+	var changed = not live() or home.home_name!=entry.name or home.devices.size()!=entry.devices.size()
+	if not live() and rooms().size()==1 and rooms()[0].room_id=="r1" and home.map_version==0 and not home.has_unpublished_user_edits and not home.devices and not home.furniture and entry.rooms:
+		rooms().clear()
+	home.undo_stack.mijia = true
+	home.home_name = entry.name
+	var used = rooms().map(func(r): return int(r.room_mask_id))
+	for rid in entry.rooms:
+		var current = find("room",rid)
+		if current:
+			if current.name!=entry.rooms[rid]: changed = true
+			current.name = entry.rooms[rid]
+			continue
+		changed = true
+		var mask = 1
+		while mask in used: mask+=1
+		if mask>255: return false
+		used.append(mask)
+		var x = (rooms().size()%4)*560
+		var y = floori(rooms().size()/4.0)*450
+		rooms().append({"room_id":rid,"name":entry.rooms[rid],"room_mask_id":mask,"placeholder":true,
+			"polygon_cm":[[x,y],[x+500,y],[x+500,y+390],[x,y+390]]})
+	var inventory = []
+	for row in entry.devices:
+		var device = SmartHomeEntities.device_binding(row.did,home.home_id,row.room_id)
+		device.name = row.name
+		device.model = row.model
+		device.mijia_room_id = row.room_id
+		var old = find("device",device.device_key)
+		if not old or old.name!=device.name or old.model!=device.model or old.mijia_room_id!=row.room_id:
+			changed = true
+		inventory.append(device)
+	if not changed: return true
+	if not reconcile(inventory): return false
+	before_edit = home.duplicate(true)
+	return true

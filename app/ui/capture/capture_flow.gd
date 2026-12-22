@@ -33,6 +33,8 @@ var _setup_payload_text := ""
 var _peers := {}
 var _pairing_mode := ""
 var _pending_qr := {}
+var _pending_wrap := {}
+var _pending_payload_host := ""
 var _pending_host := ""
 var _pending_device := ""
 var _pending_code := ""
@@ -327,10 +329,29 @@ func _valid_qr(qr: Dictionary) -> bool:
 
 func _handle_scanned_payload(payload: String) -> void:
 	var parsed: Variant = _parse_json(payload)
-	if not parsed is Dictionary or not _valid_qr(parsed):
+	if not parsed is Dictionary:
 		_show_qr_invalid()
 		return
-	_pending_qr = parsed
+	var qr: Variant = parsed
+	var wrap := {}
+	if parsed.get("qr") is Dictionary:
+		wrap = parsed
+		qr = parsed.qr
+	if not qr is Dictionary or not _valid_qr(qr):
+		_show_qr_invalid()
+		return
+	if not wrap.is_empty():
+		var wrapped_rooms: Variant = wrap.get("rooms", {})
+		if not wrapped_rooms is Dictionary:
+			_show_qr_invalid()
+			return
+		var probe := State.new()
+		if not probe.open(ROOT, str(wrap.get("home_id", "")), wrapped_rooms):
+			_show_qr_invalid()
+			return
+	_pending_qr = qr
+	_pending_wrap = wrap.duplicate(true)
+	_pending_payload_host = str(wrap.get("host", "")).strip_edges().trim_suffix(".")
 	await _connect_scanned_qr()
 
 func _wait_for_host(qr: Dictionary) -> String:
@@ -345,6 +366,8 @@ func _wait_for_host(qr: Dictionary) -> String:
 func _connect_scanned_qr() -> void:
 	_layout("正在连接电脑", "已识别二维码，正在查找电脑…")
 	var host := await _wait_for_host(_pending_qr)
+	if host.is_empty() and not _pending_payload_host.is_empty():
+		host = _pending_payload_host
 	if host.is_empty():
 		_show_no_host()
 		return
@@ -428,6 +451,17 @@ func _fetch_homes_and_rooms(token: String) -> void:
 	if homes.is_empty():
 		_show_problem("读取房间清单失败", "配对成功，但没读到电脑上的家庭信息。\n请确认电脑上已发布地图，然后点「重试读取」。",
 			"重试读取", _fetch_homes_and_rooms.bind(token), true, true)
+		return
+	var wrap_home := str(_pending_wrap.get("home_id", ""))
+	var wrap_rooms: Variant = _pending_wrap.get("rooms", {})
+	if not wrap_home.is_empty() and wrap_rooms is Dictionary and not wrap_rooms.is_empty() and homes.has(wrap_home):
+		var api_rooms: Dictionary = await _client.fetch_rooms(wrap_home)
+		var chosen_rooms: Dictionary = api_rooms if not api_rooms.is_empty() else wrap_rooms
+		var wrapped_settings := {"home_id": wrap_home, "rooms": wrap_rooms.duplicate(true), "host": _pending_host,
+			"device": _pending_device, "qr": {"port": int(_pending_qr.port),
+				"cert_der_b64": str(_pending_qr.cert_der_b64), "pc_id": str(_pending_qr.pc_id)}}
+		wrapped_settings.rooms = chosen_rooms.duplicate(true)
+		_save_connection(wrapped_settings, token)
 		return
 	var ids := homes.keys()
 	if ids.size() == 1:
@@ -531,6 +565,8 @@ func _prepare_pairing() -> void:
 			await get_tree().create_timer(0.1).timeout
 			host = _discovered_host(qr)
 			waited += 1
+	if host.is_empty():
+		host = str(data.get("host", "")).strip_edges().trim_suffix(".")
 	if host.is_empty():
 		_setup_message("还没有找到电脑：请填写电脑地址，或确认手机和电脑在同一 Wi-Fi 并允许本地网络访问。")
 		return

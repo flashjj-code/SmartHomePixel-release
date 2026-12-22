@@ -267,17 +267,19 @@ jobs:
           def load(name): return json.loads((mock / name).read_text(encoding="utf-8"))
           def save_qr(name, text): qrcode.make(text, box_size=8, border=4).save(fix / name)
           a = load("readyA.json"); b = load("readyB.json"); c = load("readyC.json")
-          save_qr("qrA.png", json.dumps(a, separators=(",", ":")))
+          def wrap(home_id, rooms, inner):
+              return {"home_id": home_id, "rooms": rooms, "qr": inner, "host": "127.0.0.1"}
+          save_qr("qrA.png", json.dumps(wrap("home-a", {"living": "客厅"}, a), separators=(",", ":")))
           save_qr("qr-invalid.png", "这不是有效的配对二维码")
           expired = dict(a); expired["sid"] = base64.b64encode(os.urandom(16)).decode()
-          save_qr("qr-expired.png", json.dumps(expired, separators=(",", ":")))
+          save_qr("qr-expired.png", json.dumps(wrap("home-a", {"living": "客厅"}, expired), separators=(",", ":")))
           closed = dict(a); closed["port"] = 48299
-          save_qr("qr-closed.png", json.dumps(closed, separators=(",", ":")))
+          save_qr("qr-closed.png", json.dumps(wrap("home-a", {"living": "客厅"}, closed), separators=(",", ":")))
           wrong = dict(c); wrong["challenge"] = base64.b64encode(os.urandom(32)).decode()
-          save_qr("qr-wrongcode.png", json.dumps(wrong, separators=(",", ":")))
+          save_qr("qr-wrongcode.png", json.dumps(wrap("home-c", {"bed": "卧室"}, wrong), separators=(",", ":")))
           (fix / "readyA.json").write_text(json.dumps(a), encoding="utf-8")
           (fix / "readyC.json").write_text(json.dumps(c), encoding="utf-8")
-          manual = {"home_id": "home-b", "rooms": {"study": "书房"}, "qr": b}
+          manual = {"home_id": "home-b", "rooms": {"study": "书房"}, "qr": b, "host": "127.0.0.1"}
           (fix / "manualB.json").write_text(json.dumps(manual, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
           PY
           "$PYTHON" "$mock_dir/genfix.py" "$mock_dir"

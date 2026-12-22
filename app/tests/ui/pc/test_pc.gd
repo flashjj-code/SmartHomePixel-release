@@ -1011,3 +1011,148 @@ func test_unknown_until_sync():
 	press(pc,"窗帘")
 	assert_true(visible_text(pc.ui.card,"0%"))
 	pc.free()
+
+func test_discard_exit_restores_published_version():
+	var pc = load("res://pc.tscn").instantiate()
+	pc.data_root = fixture_root("-discard")
+	var exits = []
+	pc.quit_action = func(): exits.append(true)
+	Engine.get_main_loop().root.add_child(pc)
+	press(pc,"进入编辑")
+	pc.add_item("furniture","保留")
+	press(pc,"完成编辑")
+	while pc.ws.busy: await Engine.get_main_loop().process_frame
+	var version = pc.ws.home.map_version
+	assert_eq(version,1)
+	press(pc,"进入编辑")
+	pc.add_item("furniture","草稿")
+	assert_eq(pc.ws.store.load_home("home-a").home.furniture.size(),2)
+	pc.notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	press(pc,"不保存退出")
+	assert_eq(exits.size(),1)
+	var reopened = load("res://ui/pc/workspace.gd").new(pc.data_root,"home-a")
+	assert_false(reopened.recovered)
+	assert_eq(int(reopened.home.map_version),version)
+	assert_eq(reopened.home.furniture.size(),1)
+	assert_eq(reopened.home.furniture[0].name,"保留")
+	assert_false(reopened.home.has_unpublished_user_edits)
+	assert_false(DirAccess.dir_exists_absolute(reopened.directory+"/v2"))
+	pc.free()
+
+func test_live_pair_panel_to_m5_review():
+	var pc = load("res://pc.tscn").instantiate()
+	pc.data_root = fixture_root("-mobile")
+	var tree = Engine.get_main_loop()
+	tree.root.add_child(pc)
+	assert_true(pc.ws.import_catalog({"name":"家庭","rooms":{"study":"书房"},"devices":[{"did":"a","room_id":"study","name":"灯","model":"mock"}]}))
+	pc.open_home("home-a")
+	press(pc,"配对手机")
+	var image = pc.ui.modal.find_children("*","TextureRect",true,false)[0].texture.get_image()
+	var pipe = OS.execute_with_pipe("python",[ProjectSettings.globalize_path("res://tests/ui/pc/decode_pair.py")])
+	pipe.stdio.store_line(Marshalls.raw_to_base64(image.save_png_to_buffer()))
+	pipe.stdio.flush()
+	var data = JSON.parse_string(pipe.stdio.get_line())
+	assert_true(data is Dictionary and data.has("qr"))
+	if not data is Dictionary or not data.has("qr"):
+		pc.free()
+		return
+	assert_eq(data.home_id,"home-a")
+	assert_eq(data.rooms.study,"书房")
+	var client = load("res://ui/capture/capture_sync.gd").new()
+	pc.add_child(client)
+	assert_true(client.configure(data.host,data.qr,"local-test"))
+	assert_true(await client.start_pairing())
+	await tree.process_frame
+	assert_true(pc.link.pin.length()==6 and pc.link.pin==client.pairing_code())
+	assert_true(pc.pin_label.text.replace(" ","").ends_with(pc.link.pin))
+	assert_false((await client.pair(client.pairing_code())).is_empty())
+	var payload = JSON.parse_string(m5_wire().get_string_from_utf8())
+	for key in payload.files: payload.files[key] = Marshalls.base64_to_raw(payload.files[key])
+	var response = await client.upload(data.home_id,"study",payload)
+	assert_true(response.get("stored",false))
+	pc.clock_scan = 3
+	await tree.process_frame
+	await tree.process_frame
+	assert_eq(pc.review.queue.size(),1)
+	if pc.review.queue: assert_eq(pc.review.queue[0].room_id,"study")
+	pc.free()
+
+func test_live_reconcile_and_reopen():
+	var ws = load("res://ui/pc/workspace.gd").new(fixture_root("-live"),"home-a")
+	var entry = {"name":"家庭","rooms":{"r2":"书房"},"devices":[{"did":"a","room_id":"r2","name":"灯","model":"mock"},{"did":"b","room_id":"","name":"开关","model":"mock"}]}
+	assert_true(ws.import_catalog(entry))
+	assert_true(ws.place("did:a","r2",[100,100]))
+	var obj = ws.create("furniture","r2","书桌",[200,100])
+	assert_true(ws.edit("furniture",obj.furn_id,obj))
+	var barriers = ws.stack.barriers.size()
+	assert_true(ws.import_catalog(entry))
+	assert_eq(ws.stack.barriers.size(),barriers)
+	ws.store.release_editor_lock("home-a")
+	var restored = load("res://ui/pc/workspace.gd").new(ws.root,"home-a")
+	entry.devices[0].name = "阅读灯"
+	assert_true(restored.import_catalog(entry))
+	assert_eq(restored.home.devices.size(),2)
+	assert_eq(restored.pending().size(),1)
+	assert_eq(restored.home.furniture[0].name,"书桌")
+	var d = restored.find("device","did:a")
+	assert_eq(d.name,"阅读灯")
+	assert_false(d.pending)
+	assert_eq(int(d.position_cm[0]),100)
+	assert_eq(int(d.position_cm[1]),100)
+
+func test_discard_keeps_use_mode_placement():
+	var pc = load("res://pc.tscn").instantiate()
+	pc.data_root = fixture_root("-placement-discard")
+	var exits = []
+	pc.quit_action = func(): exits.append(true)
+	Engine.get_main_loop().root.add_child(pc)
+	var devices = []
+	for id in ["a","b","c"]:
+		devices.append({"did":id,"room_id":"study","name":id,"model":"mock"})
+	assert_true(pc.ws.import_catalog({"name":"家庭","rooms":{"study":"书房"},"devices":devices}))
+	pc.open_home("home-a")
+	press(pc,"待放置 · a")
+	pc.location = [100,125]
+	pc.refresh()
+	press(pc,"确认位置")
+	assert_false(pc.editing)
+	assert_false(pc.ws.failed)
+	assert_false(pc.ws.before_edit.devices[0].pending)
+	var version = int(pc.ws.home.map_version)
+	var previous = pc.ws.before_edit
+	press(pc,"进入编辑")
+	assert_false(is_same(previous,pc.ws.before_edit))
+	pc.add_item("furniture","草稿")
+	press(pc,"待放置 · b")
+	pc.location = [200,225]
+	pc.refresh()
+	var adapter = pc.ws.store.native_adapter
+	pc.ws.store.native_adapter = null
+	press(pc,"确认位置")
+	assert_true(pc.ws.failed)
+	assert_true(pc.ws.before_edit.devices[1].pending)
+	assert_true(pc.ws.before_edit.furniture.is_empty())
+	pc.ws.store.native_adapter = adapter
+	press(pc,"返回重试")
+	assert_false(pc.ws.failed)
+	assert_true(pc.editing)
+	assert_true(pc.ws.before_edit.furniture.is_empty())
+	press(pc,"待放置 · c")
+	pc.location = [300,325]
+	pc.refresh()
+	press(pc,"确认位置")
+	assert_true(pc.ws.before_edit.devices[2].pending)
+	pc.notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	press(pc,"不保存退出")
+	assert_eq(exits.size(),1)
+	var reopened = load("res://ui/pc/workspace.gd").new(pc.data_root,"home-a")
+	var saved = reopened.find("device","did:a")
+	assert_false(saved.pending)
+	assert_eq(saved.room_id,"study")
+	assert_eq(int(saved.position_cm[0]),100)
+	assert_eq(int(saved.position_cm[1]),125)
+	assert_true(reopened.find("device","did:b").pending)
+	assert_true(reopened.home.furniture.is_empty())
+	assert_eq(int(reopened.home.map_version),version)
+	assert_false(DirAccess.dir_exists_absolute(reopened.directory+"/v%d"%(version+1)))
+	pc.free()

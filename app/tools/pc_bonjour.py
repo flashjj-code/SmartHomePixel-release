@@ -1,10 +1,9 @@
 """Advertise committed versions until the editor closes its pipe."""
 import json
-import pathlib
-import site
 import socket
 import sys
-site.addsitedir(str(pathlib.Path(__file__).resolve().parents[2]/".tools"))
+from pc_runtime import activate
+activate()
 from zeroconf import ServiceInfo, Zeroconf
 
 def info(event, addresses):
@@ -16,7 +15,7 @@ def info(event, addresses):
     service += "."
     pc = event["txt"]["pc_id"]
     return ServiceInfo(service, pc+"."+service, addresses=addresses,
-                       port=event["port"], properties=event["txt"], server=pc+".local.")
+                       port=event["port"], properties=event["txt"], server=event.get("host",pc+".local")+".")
 
 if __name__=="__main__":
     addresses = [socket.inet_aton(ip) for ip in socket.gethostbyname_ex(socket.gethostname())[2]

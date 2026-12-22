@@ -101,9 +101,9 @@ func _draw():
 		var waiting = ws.pending().filter(func(d):return (pc.target if d.device_key==pc.placing else d.room_id)==room.room_id)
 		if waiting.is_empty(): continue
 		var spot = project(room.polygon_cm[0])+Vector2(0,30)
-		draw_style_box(wood.box("sunken"),Rect2(spot-Vector2(72,17),Vector2(144,34+24*waiting.size())))
+		draw_style_box(wood.box("sunken"),Rect2(spot-Vector2(72,17),Vector2(144,34+24*mini(waiting.size(),2))))
 		draw_string(wood.default_font,spot+Vector2(-60,5),"待确认区 · %d 台"%waiting.size(),0,120,14,wood.tone("ink"))
-		for i in waiting.size():
+		for i in mini(waiting.size(),2):
 			draw_string(wood.default_font,spot+Vector2(-60,29+24*i),waiting[i].name,0,120,13,wood.tone("ink"))
 		if pc.location: draw_circle(project(pc.location),12,wood.tone("accent"))
 

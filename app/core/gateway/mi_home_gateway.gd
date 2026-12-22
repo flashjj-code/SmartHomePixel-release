@@ -142,3 +142,19 @@ func verify_readback(path: String, payload: Dictionary) -> Dictionary:
  var comparable = typeof(actual)==typeof(target) or ((actual is int or actual is float) and (target is int or target is float))
  var confirmed: bool = comparable and actual == target
  return {"code":code,"actual":actual if comparable else null,"state":"confirmed" if confirmed else "unconfirmed","message":"" if confirmed else "设备没确认，请查看实际状态"}
+
+# Live inventory uses an asynchronous, read-only channel. No command retries.
+func connect_inventory(source: Dictionary, show_qr := Callable()) -> Dictionary:
+ if show_qr.is_valid():
+  if not await cloud.authorize(show_qr): return {}
+ elif not cloud.use_session(source):
+  return {}
+ elif not cloud.auth.has_all(["serviceToken","ssecurity","cUserId"]) or int(cloud.auth.get("expireTime",0))<=Time.get_unix_time_from_system()*1000:
+  if not await cloud.authorize(Callable()): return {}
+ var catalog = await cloud.inventory()
+ if cloud.needs_login and not cloud.cancelled:
+  # Renew for the next explicit sync, never replay the failed inventory.
+  if not cloud.renewed: await cloud.authorize(Callable())
+  else: cloud.renewed = false
+ if catalog and not cloud.cancelled: credentials = cloud.auth.duplicate()
+ return catalog
