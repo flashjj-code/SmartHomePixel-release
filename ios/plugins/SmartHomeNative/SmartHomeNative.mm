@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
 #import <ARKit/ARKit.h>
 #import <RoomPlan/RoomPlan.h>
 #import "SmartHomeNative-Swift.h"
@@ -230,26 +231,89 @@ public:
 	}
 };
 
+class QRScannerBridge : public Object {
+	GDCLASS(QRScannerBridge, Object);
+	SHQRScannerBridge *bridge = nil;
+
+protected:
+	static void _bind_methods() {
+		ClassDB::bind_method(D_METHOD("start_scan"), &QRScannerBridge::start_scan);
+		ClassDB::bind_method(D_METHOD("stop_scan"), &QRScannerBridge::stop_scan);
+		ClassDB::bind_method(D_METHOD("scan_image", "path"), &QRScannerBridge::scan_image);
+		ADD_SIGNAL(MethodInfo("qr_scanned", PropertyInfo(Variant::STRING, "payload")));
+		ADD_SIGNAL(MethodInfo("qr_cancelled"));
+		ADD_SIGNAL(MethodInfo("qr_denied", PropertyInfo(Variant::INT, "code")));
+		ADD_SIGNAL(MethodInfo("qr_error", PropertyInfo(Variant::INT, "code")));
+	}
+
+public:
+	QRScannerBridge() {
+		on_main(^{
+			this->bridge = [SHQRScannerBridge new];
+			this->bridge.event = ^(NSString *signal, NSArray *payload) {
+				String name = String::utf8(signal.UTF8String);
+				if (name == "qr_scanned") {
+					this->emit_signal(name, String::utf8([(NSString *)payload[0] UTF8String]));
+				} else if (name == "qr_cancelled") {
+					this->emit_signal(name);
+				} else {
+					this->emit_signal(name, (int)[(NSNumber *)payload[0] integerValue]);
+				}
+			};
+		});
+	}
+
+	~QRScannerBridge() {
+		on_main(^{
+			this->bridge.event = nil;
+			[this->bridge stopScan];
+			this->bridge = nil;
+		});
+	}
+
+	int start_scan() {
+		__block NSInteger result;
+		on_main(^{ result = [this->bridge startScan]; });
+		return (int)result;
+	}
+
+	void stop_scan() {
+		on_main(^{ [this->bridge stopScan]; });
+	}
+
+	String scan_image(const String &path) {
+		__block NSInteger result;
+		on_main(^{ result = [this->bridge scanImage:ns_string(path)]; });
+		return result == 0 ? String("ok") : String();
+	}
+};
+
 static RoomPlanBridge *room_plan;
 static KeychainBridge *keychain;
 static BonjourBridge *bonjour;
+static QRScannerBridge *qr_scanner;
 
 void init_smart_home_native() {
 	ClassDB::register_class<RoomPlanBridge>();
 	ClassDB::register_class<KeychainBridge>();
 	ClassDB::register_class<BonjourBridge>();
+	ClassDB::register_class<QRScannerBridge>();
 	room_plan = memnew(RoomPlanBridge);
 	keychain = memnew(KeychainBridge);
 	bonjour = memnew(BonjourBridge);
+	qr_scanner = memnew(QRScannerBridge);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("RoomPlanBridge", room_plan));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("KeychainBridge", keychain));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("BonjourBridge", bonjour));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("QRScannerBridge", qr_scanner));
 }
 
 void deinit_smart_home_native() {
+	Engine::get_singleton()->remove_singleton("QRScannerBridge");
 	Engine::get_singleton()->remove_singleton("BonjourBridge");
 	Engine::get_singleton()->remove_singleton("KeychainBridge");
 	Engine::get_singleton()->remove_singleton("RoomPlanBridge");
+	memdelete(qr_scanner);
 	memdelete(bonjour);
 	memdelete(keychain);
 	memdelete(room_plan);

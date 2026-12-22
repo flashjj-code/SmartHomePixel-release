@@ -1,6 +1,6 @@
 extends RefCounted
 
-const PATH := "res://assets/fonts/NotoSerifSC-Regular.otf"
+const PATH := "res://assets/fonts/NotoSansSC-Regular.otf"
 
 static func regular() -> Font:
 	var resource: Variant = load(PATH)

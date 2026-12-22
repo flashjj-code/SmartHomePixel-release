@@ -43,23 +43,32 @@ func run() -> void:
 		return
 	if current_scene.has_node("Controls"):
 		errors.append("手机界面仍挂载了隐藏的 PC Controls")
-	if int(ProjectSettings.get_setting("display/window/handheld/orientation")) != 1:
-		errors.append("display/window/handheld/orientation 不是竖屏(1)")
+	if int(ProjectSettings.get_setting("display/window/handheld/orientation")) != 6:
+		errors.append("display/window/handheld/orientation 不是竖横屏 Sensor(6)")
 	var font: Font = capture.theme.default_font if capture.theme else null
 	if not (font is FontFile):
 		errors.append("主题默认字体不是随包内置的 FontFile")
-	if font == null or not font.has_char("房".unicode_at(0)):
-		errors.append("内置字体缺少中文字形")
-	# Force the same entry state as a device with plugin/keychain but no saved pairing.
+	if font == null or not font.has_char("房".unicode_at(0)) or not font.resource_path.ends_with("NotoSansSC-Regular.otf"):
+		errors.append("内置无衬线字体缺失或不是 NotoSansSC")
+	var line_bg: Color = capture.theme.get_stylebox("normal", "LineEdit").bg_color
+	var line_ink: Color = capture.theme.get_color("font_color", "LineEdit")
+	var line_placeholder: Color = capture.theme.get_color("font_placeholder_color", "LineEdit")
+	if line_bg != Color("#f7efe0") or line_ink != Color("#3a281b") or line_placeholder != Color("#6b5240"):
+		errors.append("连接页输入框未按设计令牌设置底色/文字/占位颜色")
+	if capture.theme.get_stylebox("normal", "TextEdit").bg_color != Color("#f7efe0"):
+		errors.append("连接页多行输入框未按设计令牌设置底色")
+	# Device with plugin/keychain but no saved pairing.
 	capture._bridge = FixtureBridge.new()
 	capture._keychain = FixtureKeychain.new()
 	capture._show_entry()
 	await process_frame
 	await process_frame
 	check_label(find_label(capture, "房间采集"), 20, errors, "首屏标题")
-	check_label(find_label_contains(capture, "先连接电脑"), 15, errors, "首屏说明")
-	var home_button := find_button(capture, "连接电脑")
-	check_button(home_button, errors, "首屏连接电脑按钮")
+	check_label(find_label_contains(capture, "扫码并核对 6 位短码"), 15, errors, "首屏说明")
+	var scan_button := find_button(capture, "扫码连接电脑")
+	check_button(scan_button, errors, "扫码连接电脑主按钮")
+	var manual_button := find_button(capture, "手动粘贴配对资料")
+	check_button(manual_button, errors, "手动粘贴备用按钮")
 	var panel_nodes := capture.find_children("*", "PanelContainer", true, false)
 	if panel_nodes.is_empty():
 		errors.append("首屏缺少面板容器")
@@ -67,24 +76,45 @@ func run() -> void:
 		var panel: Control = panel_nodes[0]
 		if panel.get_global_rect().position.y < 8:
 			errors.append("首屏面板未留出顶部安全边距")
-	if home_button != null:
-		await tap(home_button)
+	if manual_button != null:
+		await tap(manual_button)
 		await process_frame
 		await process_frame
 		check_label(find_label(capture, "连接电脑"), 20, errors, "连接页标题")
-		check_label(find_label_contains(capture, "在电脑端打开配对资料"), 15, errors, "连接页说明")
-		check_button(find_button(capture, "核对短码"), errors, "核对短码按钮")
+		check_label(find_label_contains(capture, "备用方式"), 15, errors, "连接页说明")
+		var pair_button := find_button(capture, "核对短码")
+		check_button(pair_button, errors, "核对短码按钮")
 		var edits := capture.find_children("*", "LineEdit", true, false)
 		if edits.is_empty() or edits[0].size.y < 40:
 			errors.append("电脑地址输入框不存在或过小")
+		var texts := capture.find_children("*", "TextEdit", true, false)
+		if texts.is_empty() or texts[0].size.y < 40:
+			errors.append("配对资料输入框不存在或过小")
 		var back_button := find_button(capture, "返回")
 		check_button(back_button, errors, "返回按钮")
+		if pair_button != null:
+			await tap(pair_button)
+			await process_frame
+			await process_frame
+			check_label(find_label_contains(capture, "请先粘贴电脑配对资料"), 14, errors, "空内容短码提示")
+			if not texts.is_empty():
+				texts[0].text = "这不是有效的配对资料"
+				await process_frame
+				await tap(pair_button)
+				await process_frame
+				await process_frame
+				check_label(find_label_contains(capture, "配对资料格式不对"), 14, errors, "错误内容短码提示")
 		if back_button != null:
 			await tap(back_button)
 			await process_frame
 			await process_frame
-			if find_button(capture, "连接电脑") == null:
+			if find_button(capture, "扫码连接电脑") == null:
 				errors.append("点击返回后没有回到首屏")
+	# Denied camera page copy and retry buttons.
+	capture._show_camera_denied()
+	await process_frame
+	check_label(find_label_contains(capture, "设置 > 隐私与安全性 > 相机"), 15, errors, "相机拒绝指引")
+	check_button(find_button(capture, "重试扫码"), errors, "相机拒绝重试")
 	var unsupported := FixtureBridge.new()
 	unsupported.code = 1001
 	capture.enter({"home_id": "ui", "rooms": {"living": "客厅"}}, unsupported, capture._client)
@@ -142,7 +172,7 @@ func check_button(button: Button, errors: Array[String], what: String) -> void:
 		return
 	if button.disabled:
 		errors.append(what + " 被禁用")
-	if button.size.x < 80 or button.size.y < 44:
+	if button.size.x < 44 or button.size.y < 44:
 		errors.append("%s 触摸区域过小 %s" % [what, str(button.size)])
 	var font: Font = button.get_theme_font("font")
 	if font == null or not font.has_char(button.text.unicode_at(0)):

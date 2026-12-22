@@ -34,8 +34,8 @@ func _ready():
 	Engine.max_fps = 30
 	get_tree().auto_accept_quit = false
 	if _phone_mode():
-		get_window().content_scale_size = Vector2i(390,844)
-		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		get_window().size_changed.connect(_update_phone_canvas)
+		_update_phone_canvas()
 	add_child(room)
 	night_base = RoomBaseBaker.living_night(self,Vector2i(640,360))
 	base = background()
@@ -81,6 +81,15 @@ func _ready():
 
 func _phone_mode() -> bool:
 	return OS.has_feature("mobile") or "--capture" in OS.get_cmdline_user_args()
+
+func _update_phone_canvas() -> void:
+	var size := get_window().size
+	if size.x <= 0 or size.y <= 0:
+		return
+	var target := Vector2i(844, 390) if size.x > size.y else Vector2i(390, 844)
+	if get_window().content_scale_size != target:
+		get_window().content_scale_size = target
+	get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 
 func resize_room(zoom := 1.0):
 	var size = get_viewport().get_visible_rect().size

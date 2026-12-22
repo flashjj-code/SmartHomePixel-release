@@ -29,6 +29,12 @@ func _init(night := false):
 func tone(key):
 	return get_color(key,"Wood")
 
+func bold_font() -> Font:
+	var variation := FontVariation.new()
+	variation.base_font = default_font
+	variation.variation_embolden = 0.6
+	return variation
+
 func box(key, radius := 6, border := 2, shadow := false):
 	var b := StyleBoxFlat.new()
 	b.bg_color = tone(key)

@@ -6,7 +6,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,8 +105,8 @@ jobs:
           echo "SIM_LIB=$sim_lib" >> "$GITHUB_ENV"
           echo "[sim-engine] built $sim_lib"
       - id: sim_smoke
-        name: Run iOS simulator smoke
-        timeout-minutes: 15
+        name: Run iOS simulator smoke (iPhone 13 Pro and second iPhone)
+        timeout-minutes: 40
         shell: bash
         run: |
           set -euo pipefail
@@ -121,21 +121,54 @@ jobs:
           xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 2>&1 | tee "$RUNNER_TEMP/xcodebuild-sim.log"
           sim_app="$(find "$RUNNER_TEMP/simdd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -type d -print -quit)"
           test -n "$sim_app"
-          echo "[smoke] booting simulator"
-          udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; rows=[x for xs in d.values() for x in xs if "iPhone" in x["name"]]; rows.sort(key=lambda x: x["name"]); print(rows[0]["udid"])')"
-          test -n "$udid"
-          xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-          xcrun simctl boot "$udid" || true
-          xcrun simctl bootstatus "$udid" -b
           smoke_dir="$RUNNER_TEMP/sim-smoke"
-          mkdir -p "$smoke_dir"
-          xcrun simctl uninstall "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
-          xcrun simctl install "$udid" "$sim_app"
-          echo "[smoke] installed on $udid"
+          mock_dir="$RUNNER_TEMP/mockpc"
+          rm -rf "$smoke_dir" "$mock_dir"
+          mkdir -p "$smoke_dir" "$mock_dir/rootA/v1" "$mock_dir/rootB/v1" "$mock_dir/rootC/v1" "$mock_dir/fixtures"
+          python3 -c 'import cryptography, qrcode, PIL' >/dev/null 2>&1 || {
+            python3 -m venv "$RUNNER_TEMP/pyenv"
+            "$RUNNER_TEMP/pyenv/bin/pip" install --quiet cryptography qrcode pillow
+          }
+          if python3 -c 'import cryptography, qrcode, PIL' >/dev/null 2>&1; then
+            PYTHON=python3
+          else
+            PYTHON="$RUNNER_TEMP/pyenv/bin/python"
+          fi
+          echo "[smoke] selecting simulators"
+          runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and "iOS" in x["name"]]; r.sort(key=lambda x: tuple(int(p) for p in x["version"].split(".") if p.isdigit()), reverse=True); print(r[0]["identifier"] if r else "")')"
+          udid13="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((x["udid"] for xs in d.values() for x in xs if x["name"]=="iPhone 13 Pro"), ""))')"
+          if [ -z "$udid13" ] && [ -n "$runtime" ]; then
+            udid13="$(xcrun simctl create "M7-iPhone13Pro" "iPhone 13 Pro" "$runtime" 2>/dev/null || true)"
+          fi
+          if [ -z "$udid13" ] && [ -n "$runtime" ]; then
+            echo "[smoke] iPhone 13 Pro profile unavailable; using iPhone 14 (same 1170x2532 screen)"
+            udid13="$(xcrun simctl create "M7-1170x2532" "iPhone 14" "$runtime" 2>/dev/null || true)"
+          fi
+          test -n "$udid13"
+          udid16="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ts=set(sys.argv[1:]); print(next((x["udid"] for xs in d.values() for x in xs if "iPhone" in x["name"] and x["udid"] not in ts), ""))' "$udid13")"
+          if [ -z "$udid16" ] && [ -n "$runtime" ]; then
+            udid16="$(xcrun simctl create "M7-SecondiPhone" "iPhone 16" "$runtime" 2>/dev/null || true)"
+          fi
+          test -n "$udid16"
+          echo "[smoke] device1=$(xcrun simctl list devices | grep "$udid13" | head -1)"
+          echo "[smoke] device2=$(xcrun simctl list devices | grep "$udid16" | head -1)"
+          xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
+          xcrun simctl shutdown "$udid16" >/dev/null 2>&1 || true
+          xcrun simctl boot "$udid13" || true
+          xcrun simctl boot "$udid16" || true
+          xcrun simctl bootstatus "$udid13" -b
+          xcrun simctl bootstatus "$udid16" -b
+          xcrun simctl uninstall "$udid13" com.example.smarthomepixel >/dev/null 2>&1 || true
+          xcrun simctl install "$udid13" "$sim_app"
+          xcrun simctl uninstall "$udid16" com.example.smarthomepixel >/dev/null 2>&1 || true
+          xcrun simctl install "$udid16" "$sim_app"
+          echo "[smoke] installed fresh on both devices"
           run_smoke() {
-            local tag="$1"
-            local mode="$2"
-            local index="${3:-}"
+            local udid="$1"
+            local tag="$2"
+            local mode="$3"
+            local index="$4"
+            local prefix="$5"
             echo "[smoke] starting $tag mode=$mode"
             xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
             sleep 1
@@ -143,12 +176,13 @@ jobs:
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE="$mode" \
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_TAG="$tag" \
             SIMCTL_CHILD_SMARTHOME_UI_LAUNCH_INDEX="$index" \
+            SIMCTL_CHILD_SMARTHOME_UI_SMOKE_PREFIX="$prefix" \
               xcrun simctl launch --console-pty "$udid" com.example.smarthomepixel > "$log" 2>&1 &
             local launcher=$!
             local container
             container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data)"
             local report=""
-            for poll in $(seq 1 60); do
+            for poll in $(seq 1 120); do
               report="$(find "$container" -name "report-$tag.txt" -path '*ui-smoke*' -print -quit 2>/dev/null || true)"
               if [ -n "$report" ]; then break; fi
               if ! kill -0 "$launcher" 2>/dev/null; then
@@ -190,27 +224,119 @@ jobs:
             sleep 1
             kill -9 "$launcher" >/dev/null 2>&1 || true
           }
-          xcrun simctl privacy "$udid" revoke camera com.example.smarthomepixel || true
+          xcrun simctl privacy "$udid13" revoke camera com.example.smarthomepixel || true
           for i in 1 2 3; do
-            run_smoke "launch-$i" "launch" "$i"
-            grep -q '^cold_launch_ok=true$' "$smoke_dir/report-launch-$i.txt"
-            test -f "$smoke_dir/launch-$i.png"
+            run_smoke "$udid13" "13pro-launch-$i" "launch" "$i" "13pro-"
+            grep -q '^cold_launch_ok=true$' "$smoke_dir/report-13pro-launch-$i.txt"
+            grep -q '^font_is_sans=true$' "$smoke_dir/report-13pro-launch-$i.txt"
+            test -f "$smoke_dir/13pro-launch-$i.png"
           done
-          xcrun simctl privacy "$udid" revoke camera com.example.smarthomepixel || true
-          run_smoke "walkthrough" "walkthrough" ""
-          grep -q '^ok_entry_connect_button=true$' "$smoke_dir/report-walkthrough.txt"
-          grep -q '^ok_setup_pair_button=true$' "$smoke_dir/report-walkthrough.txt"
-          grep -q '^ok_permission_denied=true$' "$smoke_dir/report-walkthrough.txt"
-          grep -q '^ok_room_list=true$' "$smoke_dir/report-walkthrough.txt"
-          grep -q '^ok_scanning_entry=true$' "$smoke_dir/report-walkthrough.txt"
-          for f in 01-entry.png 02-setup.png 02b-setup-invalid.png 03-entry-return.png 04-permission-denied.png 05-room-list.png 06-scanning.png; do
+          grep -q '^screen=(1170, 2532) ' "$smoke_dir/report-13pro-launch-1.txt"
+          for i in 1 2 3; do
+            run_smoke "$udid16" "dev2-launch-$i" "launch" "$i" "dev2-"
+            grep -q '^cold_launch_ok=true$' "$smoke_dir/report-dev2-launch-$i.txt"
+            test -f "$smoke_dir/dev2-launch-$i.png"
+          done
+          echo "[smoke] preparing mock PC fixtures"
+          printf '%s\n' '{"home_id":"home-a","home_name":"示例家庭","floors":[{"floor_id":"f1","rooms":[{"room_id":"living","name":"客厅","room_mask_id":1,"polygon_cm":[[0,0],[400,0],[400,300],[0,300]]}]}]}' > "$mock_dir/rootA/v1/house.json"
+          printf '%s\n' '{"home_id":"home-b","home_name":"示例家庭B","floors":[{"floor_id":"f1","rooms":[{"room_id":"study","name":"书房","room_mask_id":1,"polygon_cm":[[0,0],[400,0],[400,300],[0,300]]}]}]}' > "$mock_dir/rootB/v1/house.json"
+          printf '%s\n' '{"home_id":"home-c","home_name":"示例家庭C","floors":[{"floor_id":"f1","rooms":[{"room_id":"bed","name":"卧室","room_mask_id":1,"polygon_cm":[[0,0],[400,0],[400,300],[0,300]]}]}]}' > "$mock_dir/rootC/v1/house.json"
+          cat > "$mock_dir/gencert.py" <<'PY'
+          import datetime, ipaddress, pathlib, sys
+          from cryptography import x509
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.x509.oid import NameOID
+          out = pathlib.Path(sys.argv[1])
+          key = ec.generate_private_key(ec.SECP256R1())
+          name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+          now = datetime.datetime.now(datetime.timezone.utc)
+          cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+              .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=5))
+              .not_valid_after(now+datetime.timedelta(days=3650))
+              .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+              .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+              .sign(key, hashes.SHA256()))
+          (out/"cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+          (out/"key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+          PY
+          "$PYTHON" "$mock_dir/gencert.py" "$mock_dir"
+          "$GODOT_BIN" --headless --path app --script res://tools/run_minimal_sync_server.gd -- --root="$mock_dir/rootA" --ready="$mock_dir/readyA.json" --bind=127.0.0.1 --port=48271 --cert="$mock_dir/cert.pem" --key="$mock_dir/key.pem" --home=home-a --pc-id=0123456789abcdef --show-pair-code > "$mock_dir/serverA.log" 2>&1 &
+          pidA=$!
+          "$GODOT_BIN" --headless --path app --script res://tools/run_minimal_sync_server.gd -- --root="$mock_dir/rootB" --ready="$mock_dir/readyB.json" --bind=127.0.0.1 --port=48272 --cert="$mock_dir/cert.pem" --key="$mock_dir/key.pem" --home=home-b --pc-id=fedcba9876543210 --show-pair-code > "$mock_dir/serverB.log" 2>&1 &
+          pidB=$!
+          "$GODOT_BIN" --headless --path app --script res://tools/run_minimal_sync_server.gd -- --root="$mock_dir/rootC" --ready="$mock_dir/readyC.json" --bind=127.0.0.1 --port=48273 --cert="$mock_dir/cert.pem" --key="$mock_dir/key.pem" --home=home-c --pc-id=1111222233334444 --show-pair-code > "$mock_dir/serverC.log" 2>&1 &
+          pidC=$!
+          for poll in $(seq 1 60); do
+            if [ -s "$mock_dir/readyA.json" ] && [ -s "$mock_dir/readyB.json" ] && [ -s "$mock_dir/readyC.json" ]; then break; fi
+            sleep 0.5
+          done
+          test -s "$mock_dir/readyA.json"
+          test -s "$mock_dir/readyB.json"
+          test -s "$mock_dir/readyC.json"
+          cat > "$mock_dir/genfix.py" <<'PY'
+          import base64, json, os, pathlib, sys, qrcode
+          mock = pathlib.Path(sys.argv[1])
+          fix = mock / "fixtures"
+          fix.mkdir(exist_ok=True)
+          def load(name): return json.loads((mock / name).read_text(encoding="utf-8"))
+          def save_qr(name, text): qrcode.make(text, box_size=8, border=4).save(fix / name)
+          a = load("readyA.json"); b = load("readyB.json"); c = load("readyC.json")
+          save_qr("qrA.png", json.dumps(a, separators=(",", ":")))
+          save_qr("qr-invalid.png", "这不是有效的配对二维码")
+          expired = dict(a); expired["sid"] = base64.b64encode(os.urandom(16)).decode()
+          save_qr("qr-expired.png", json.dumps(expired, separators=(",", ":")))
+          closed = dict(a); closed["port"] = 48299
+          save_qr("qr-closed.png", json.dumps(closed, separators=(",", ":")))
+          wrong = dict(c); wrong["challenge"] = base64.b64encode(os.urandom(32)).decode()
+          save_qr("qr-wrongcode.png", json.dumps(wrong, separators=(",", ":")))
+          (fix / "readyA.json").write_text(json.dumps(a), encoding="utf-8")
+          (fix / "readyC.json").write_text(json.dumps(c), encoding="utf-8")
+          manual = {"home_id": "home-b", "rooms": {"study": "书房"}, "qr": b}
+          (fix / "manualB.json").write_text(json.dumps(manual, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+          PY
+          "$PYTHON" "$mock_dir/genfix.py" "$mock_dir"
+          container13="$(xcrun simctl get_app_container "$udid13" com.example.smarthomepixel data)"
+          smoke_user="$(find "$container13" -type d -name ui-smoke -print -quit)"
+          test -n "$smoke_user"
+          user_dir="$(dirname "$smoke_user")"
+          mkdir -p "$user_dir/ui-fixture"
+          cp "$mock_dir/fixtures/"* "$user_dir/ui-fixture/"
+          echo "[smoke] fixtures copied to $user_dir/ui-fixture"
+          xcrun simctl privacy "$udid13" revoke camera com.example.smarthomepixel || true
+          run_smoke "$udid13" "13pro-walkthrough" "walkthrough" "" "13pro-"
+          R="$smoke_dir/report-13pro-walkthrough.txt"
+          for key in font_has_cjk=true font_is_sans=true ok_entry_scan_button=true ok_entry_manual_button=true ok_camera_denied=true ok_qr_invalid=true ok_qr_expired=true ok_cannot_connect=true ok_wrong_short_code=true ok_room_list=true ok_scanning_entry=true ok_manual_valid=true safe_ok_landscape_entry=true safe_ok_landscape_setup=true; do
+            grep -q "^$key$" "$R"
+          done
+          grep -q '^screen=(1170, 2532) ' "$R"
+          grep -q '^orientation=landscape ok=true' "$R"
+          grep -q '^orientation=portrait ok=true' "$R"
+          for f in 13pro-01-entry.png 13pro-02-landscape-entry.png 13pro-03-landscape-setup.png 13pro-04-camera-denied.png 13pro-05-setup-empty.png 13pro-06-setup-wrong.png 13pro-07-qr-invalid.png 13pro-08-qr-expired.png 13pro-09-cannot-connect.png 13pro-10-short-code-failed.png 13pro-11-short-code.png 13pro-12-room-list.png 13pro-13-scanning.png 13pro-14-manual-code.png 13pro-15-manual-room-list.png; do
             test -f "$smoke_dir/$f"
           done
-          xcrun simctl privacy "$udid" grant camera com.example.smarthomepixel || true
-          run_smoke "unsupported" "unsupported" ""
-          grep -q '^capability_code=1001$' "$smoke_dir/report-unsupported.txt"
-          grep -q '^ok_unsupported_message=true$' "$smoke_dir/report-unsupported.txt"
-          test -f "$smoke_dir/07-unsupported.png"
+          touch "$mock_dir/readyA.json.stop" "$mock_dir/readyB.json.stop" "$mock_dir/readyC.json.stop"
+          sleep 2
+          for p in "$pidA" "$pidB" "$pidC"; do
+            if kill -0 "$p" 2>/dev/null; then kill "$p" >/dev/null 2>&1 || true; fi
+          done
+          wait "$pidA" "$pidB" "$pidC" 2>/dev/null || true
+          cp "$mock_dir"/server*.log "$smoke_dir/" || true
+          codeA="$(grep -o '配对短码 [0-9][0-9]*' "$mock_dir/serverA.log" | tail -1 | awk '{print $2}' || true)"
+          codeB="$(grep -o '配对短码 [0-9][0-9]*' "$mock_dir/serverB.log" | tail -1 | awk '{print $2}' || true)"
+          test -n "$codeA"
+          test -n "$codeB"
+          grep -q "^short_code=$codeA$" "$R"
+          grep -q "^manual_short_code=$codeB$" "$R"
+          echo "[smoke] mock PC and phone short codes match: A=$codeA B=$codeB"
+          xcrun simctl privacy "$udid13" grant camera com.example.smarthomepixel || true
+          run_smoke "$udid13" "13pro-unsupported" "unsupported" "" "13pro-"
+          U="$smoke_dir/report-13pro-unsupported.txt"
+          grep -q '^capability_code=1001$' "$U"
+          grep -q '^ok_unsupported_message=true$' "$U"
+          test -f "$smoke_dir/13pro-16-unsupported.png"
+          xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
+          xcrun simctl shutdown "$udid16" >/dev/null 2>&1 || true
       - name: Package and verify unsigned IPA
         shell: bash
         run: |
@@ -219,16 +345,17 @@ jobs:
           info="$app/Info.plist"
           plutil -lint "$info"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.2"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.3"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
           plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
-          plutil -extract UISupportedInterfaceOrientations json -o - "$info" | grep -q 'UIInterfaceOrientationPortrait'
-          if plutil -extract UISupportedInterfaceOrientations json -o - "$info" | grep -q 'Landscape'; then
-            echo "landscape orientation still enabled" >&2
-            exit 1
-          fi
-          grep -a -q 'NotoSerifSC-Regular' "$app/SmartHomePixel.pck"
+          orient="$(plutil -extract UISupportedInterfaceOrientations json -o - "$info")"
+          echo "$orient" | grep -q 'UIInterfaceOrientationPortrait'
+          echo "$orient" | grep -q 'UIInterfaceOrientationLandscapeLeft'
+          echo "$orient" | grep -q 'UIInterfaceOrientationLandscapeRight'
+          grep -a -q 'NotoSansSC-Regular' "$app/SmartHomePixel.pck"
+          ! grep -a -q 'NotoSerifSC' "$app/SmartHomePixel.pck"
+          grep -a -q 'capture_flow.gdc' "$app/SmartHomePixel.pck"
           exe="$app/$(plutil -extract CFBundleExecutable raw "$info")"
           test -x "$exe"
           lipo -archs "$exe" | grep -qw arm64
@@ -237,18 +364,18 @@ jobs:
             echo "unexpected code signature on app" >&2
             exit 1
           fi
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.2.ipa"
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.3.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry SmartHomePixel-unsigned-1.0.2.ipa Payload
-          unzip -tq SmartHomePixel-unsigned-1.0.2.ipa
-          ls -l SmartHomePixel-unsigned-1.0.2.ipa
+          zip -qry SmartHomePixel-unsigned-1.0.3.ipa Payload
+          unzip -tq SmartHomePixel-unsigned-1.0.3.ipa
+          ls -l SmartHomePixel-unsigned-1.0.3.ipa
       - name: Upload simulator smoke evidence
         if: ${{ !cancelled() && steps.sim_smoke.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-simulator-smoke-1.0.2
+          name: ios-simulator-smoke-1.0.3
           path: ${{ runner.temp }}/sim-smoke/*
           if-no-files-found: ignore
       - name: Upload logs on failure
@@ -265,6 +392,6 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartHomePixel-unsigned-ipa-1.0.2
-          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.2.ipa
+          name: SmartHomePixel-unsigned-ipa-1.0.3
+          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.3.ipa
           if-no-files-found: error
