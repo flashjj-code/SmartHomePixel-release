@@ -157,7 +157,10 @@ func _native_shot(name: String) -> void:
 	await get_tree().create_timer(0.6).timeout
 	var marker := ProjectSettings.globalize_path(OUT).path_join("need_shot_" + _prefix + name)
 	FileAccess.open(marker, FileAccess.WRITE).close()
-	_expect(await _wait_until(func(): return not FileAccess.file_exists(marker), 20000), "ok_shot_" + name)
+	var started := Time.get_ticks_msec()
+	# CI 上 simctl 截屏有时超过 20 秒；页面必须停住等它。
+	var done := await _wait_until(func(): return not FileAccess.file_exists(marker), 90000)
+	_expect(done, "ok_shot_" + name, "%d ms" % (Time.get_ticks_msec() - started))
 
 func _overlay_ok(s: Dictionary) -> bool:
 	return s.get("overlay", false) and s.get("camera", "") == "RoomScanStandIn" and s.get("full", false) \
