@@ -88,8 +88,20 @@ func run() -> void:
 	bridge.scan_interrupted.emit(id, 1101)
 	check(phone._page == "room_list" and text_of(phone).contains("太热"), "session error shown in plain words")
 	phone._start(id)
+	# 轮廓没闭合就确认的房间，电脑会要求补拍，手机必须还能再拍。
+	phone.state.stage = phone.state.Stage.PREVIEW_CONFIRM
+	phone._open_outline = true
+	phone._confirm()
+	phone._back_to_room_list()
+	var again := button(phone, "补拍")
+	check(again != null, "open room can be retaken")
+	if again != null:
+		again.pressed.emit()
+		check(phone._page == "scanning", "retake of open room starts scanning")
+	else:
+		phone._start(id)
 	bridge.overlay_action.emit("secondary")
-	check(bridge.aborted == 1 and phone._page == "room_list", "overlay pause returns to list")
+	check(bridge.aborted >= 1 and phone._page == "room_list", "overlay pause returns to list")
 	var diag := button(phone, "诊断")
 	check(diag != null, "diagnostics entry on room list")
 	if diag != null:

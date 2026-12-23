@@ -838,6 +838,8 @@ func _render() -> void:
 				_label(progress, 12, row)
 				if progress != "已拍好":
 					_button("拍摄" if progress == "未拍" else "继续采集", _start.bind(id), true, row)
+				elif state.is_open(id):
+					_button("补拍", _start.bind(id), false, row)
 			if _bridge:
 				_button("连接电脑", func(): _start_scan_flow(true))
 			if _bridge and _bridge.has_method("get_diagnostics"):
@@ -1031,7 +1033,7 @@ func _archive(id: String, files: Dictionary) -> bool:
 	return true
 
 func _confirm() -> void:
-	if not state.confirm_room():
+	if not state.confirm_room(_open_outline):
 		_notice = "无法保存采集进度。"
 	elif state.all_done() and state.completed_count() > 1:
 		_bridge.build_merged_structure(state.completed_ids())

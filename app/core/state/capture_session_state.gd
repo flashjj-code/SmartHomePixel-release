@@ -46,6 +46,10 @@ func room_status(id: String) -> String:
 		return "已拍好"
 	return "未拍" if record.is_empty() else "中断续拍"
 
+# 轮廓没闭合就确认的房间仍算拍好，但允许补拍。
+func is_open(id: String) -> bool:
+	return _progress.get(id, {}).get("open", false)
+
 func completed_count() -> int:
 	var count := 0
 	for id in rooms:
@@ -62,7 +66,7 @@ func completed_ids() -> Array:
 func start_room(id: String) -> bool:
 	if stage not in [Stage.ROOM_LIST, Stage.PREVIEW_CONFIRM] or not rooms.has(id):
 		return false
-	if room_status(id) == "已拍好" or not _save(id, {"confirmed": false}):
+	if (room_status(id) == "已拍好" and not is_open(id)) or not _save(id, {"confirmed": false}):
 		return false
 	room_id = id
 	capture_id = ""
@@ -101,8 +105,8 @@ func upload_succeeded() -> bool:
 	stage = Stage.PREVIEW_CONFIRM
 	return true
 
-func confirm_room() -> bool:
-	if stage != Stage.PREVIEW_CONFIRM or not _save(room_id, {"confirmed": true, "capture_id": capture_id}):
+func confirm_room(open_outline := false) -> bool:
+	if stage != Stage.PREVIEW_CONFIRM or not _save(room_id, {"confirmed": true, "capture_id": capture_id, "open": open_outline}):
 		return false
 	stage = Stage.ALL_DONE if all_done() else Stage.ROOM_LIST
 	return true
