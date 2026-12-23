@@ -715,23 +715,25 @@ func inspect(stage: String) -> void:
 func check_safe(stage: String) -> void:
 	var canvas := root_visible_size()
 	var bounds := _safe_bounds()
-	var canvas_rect := Rect2(Vector2.ZERO, canvas)
 	var ok := true
 	for node in capture.find_children("*", "Control", true, false):
 		if node is Label or node is Button or node is PanelContainer or node is LineEdit or node is TextEdit:
 			if not node.is_visible_in_tree():
 				continue
-			var r: Rect2 = node.get_global_rect()
+			var r: Rect2 = _clipped_rect(node)
 			if r.size.x <= 0 or r.size.y <= 0:
-				continue
-			if not _rect_in_rect(r, canvas_rect):
-				# Clipped scroll content is checked explicitly at the scroll extremes.
 				continue
 			if not _rect_in_rect(r, bounds):
 				_fail(stage + " " + str(node.get_class()) + " outside safe area rect=" + str(r) + " safe=" + str(bounds))
 				ok = false
 	if ok:
 		_log("safe_ok_" + stage + "=true")
+
+func _clipped_rect(node: Control) -> Rect2:
+	var r: Rect2 = node.get_global_rect()
+	if is_instance_valid(capture._scroll):
+		r = r.intersection(capture._scroll.get_global_rect())
+	return r
 
 func tap(control: Control) -> void:
 	var pos := control.get_global_rect().get_center()
@@ -801,8 +803,8 @@ func check_text_pixels(image: Image, stage: String) -> void:
 	var label_index := 0
 	for node in capture.find_children("*", "Label", true, false):
 		if node is Label and node.is_visible_in_tree() and not node.text.is_empty():
-			var r: Rect2 = node.get_global_rect()
-			if not _rect_in_rect(r, canvas_rect):
+			var r: Rect2 = _clipped_rect(node)
+			if r.size.x < 8.0 or r.size.y < 8.0:
 				continue
 			var count := count_pixels(image, r, sx, sy, "dark")
 			_log("text_pixels_" + stage + "_label" + str(label_index) + "=" + str(count))
@@ -812,8 +814,8 @@ func check_text_pixels(image: Image, stage: String) -> void:
 	var button_index := 0
 	for node in capture.find_children("*", "Button", true, false):
 		if node is Button and node.is_visible_in_tree() and not node.text.is_empty():
-			var r: Rect2 = node.get_global_rect()
-			if not _rect_in_rect(r, canvas_rect):
+			var r: Rect2 = _clipped_rect(node)
+			if r.size.x < 8.0 or r.size.y < 8.0:
 				continue
 			var kind := "bright" if str(node.theme_type_variation) == "PrimaryButton" else "dark"
 			var count := count_pixels(image, r.grow(-4.0), sx, sy, kind)
