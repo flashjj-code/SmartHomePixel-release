@@ -394,7 +394,11 @@ func _post(path: String, body: PackedByteArray, status: int, signed: bool) -> Di
 	return await _request(HTTPClient.METHOD_POST, path, body, status, signed)
 
 func _get_signed(path: String, status: int) -> Dictionary:
-	return await _request(HTTPClient.METHOD_GET, path, PackedByteArray(), status, true)
+	var result := await _request(HTTPClient.METHOD_GET, path, PackedByteArray(), status, true)
+	if result.is_empty() and last_status == 0 and last_error == "unreachable":
+		await get_tree().create_timer(0.3).timeout
+		result = await _request(HTTPClient.METHOD_GET, path, PackedByteArray(), status, true)
+	return result
 
 func _request(method: int, path: String, body: PackedByteArray, status: int, signed: bool) -> Dictionary:
 	last_error = ""

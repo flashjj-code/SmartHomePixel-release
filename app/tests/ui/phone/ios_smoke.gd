@@ -182,10 +182,11 @@ func _run_restore_pair() -> void:
 func _run_restore_online() -> void:
 	var list_ready := await _wait_until(func(): return find_label("房间清单") != null, 8000)
 	var rooms := _count_room_labels()
-	var done := await _wait_until(func(): return not capture._connection_checking, 12000)
+	var done := await _wait_until(func(): return not capture._connection_checking, 16000)
 	await _frames(3)
 	var offline_text := find_label_contains("暂时没连上电脑") != null
 	_log("restore_online list=" + str(list_ready) + " rooms=" + str(rooms) + " check_done=" + str(done) + " failed=" + str(capture._connection_failed) + " offline_text=" + str(offline_text) + " token=" + str(capture._client._token.size() == 32))
+	_log("debug_restore_online=" + _client_debug() + " body=" + str(capture._client.last_body) + " settings=" + str(FileAccess.get_file_as_string(SETTINGS)))
 	if not list_ready or rooms != 15 or not done or capture._connection_failed or offline_text or capture._client._token.size() != 32:
 		_fail("restore_online did not restore 15-room list with online PC")
 	inspect("restore_online")
@@ -212,7 +213,7 @@ func _run_restore_offline() -> void:
 		_fail("restore_offline did not keep room list with retry")
 	if retry != null:
 		await tap(retry)
-		var retry_done := await _wait_until(func(): return not capture._connection_checking, 10000)
+		var retry_done := await _wait_until(func(): return not capture._connection_checking, 14000)
 		var still_ok: bool = capture._connection_failed and find_label("房间清单") != null and _count_room_labels() == 15 and find_button("重试连接") != null and find_button("扫码连接电脑") == null
 		_log("restore_offline_retry_done=" + str(retry_done) + " still_room_list=" + str(still_ok))
 		if not still_ok:

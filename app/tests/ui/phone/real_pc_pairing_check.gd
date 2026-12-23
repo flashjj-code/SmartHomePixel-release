@@ -551,7 +551,7 @@ func run() -> void:
 		fail("Phase D: PC off did not retain room list with retry")
 	else:
 		await press_button(retry_btn)
-		var retry_done := await wait_until(func(): return not phone._connection_checking, 8000)
+		var retry_done := await wait_until(func(): return not phone._connection_checking, 12000)
 		var still_offline_ok: bool = phone._connection_failed and find_label(phone, "房间清单") != null and find_button(phone, "重试连接") != null and phone.state.rooms.size() == ROOM_COUNT
 		log_line("pc_off_retry_done=%s still_room_list_with_retry=%s" % [str(retry_done), str(still_offline_ok)])
 		if not still_offline_ok:
