@@ -453,8 +453,10 @@ jobs:
           exe="$app/$(plutil -extract CFBundleExecutable raw "$info")"
           test -x "$exe"
           # 模拟器替身不能出现在真机包里。
-          if grep -a -q 'SMARTHOME_SCAN_STANDIN' "$exe"; then exit 1; fi
-          grep -a -q 'RoomCaptureView' "$exe"
+          if grep -a -q -e 'SMARTHOME_SCAN_STANDIN' -e 'RoomScanStandIn' "$exe"; then exit 1; fi
+          # Swift 符号会压缩框架类名，这里查自家叠层类名和 RoomPlan 链接。
+          grep -a -q 'RoomScanOverlay' "$exe"
+          otool -L "$exe" | grep -q 'RoomPlan.framework'
           lipo -archs "$exe" | grep -qw arm64
           test ! -d "$app/_CodeSignature"
           if codesign -dv "$app" >/dev/null 2>&1; then
