@@ -5,6 +5,7 @@ const Protocol = preload("res://core/sync/pair_protocol.gd")
 const Schema = preload("res://core/schema/capture_package_schema.gd")
 const Server = preload("res://core/sync/lan_sync_server.gd")
 const ATTEMPT_TIMEOUT := 4.0
+const UPLOAD_TIMEOUT := 15.0
 const RESOLVE_TIMEOUT_MS := 4000
 
 signal attempt(address: String, index: int, total: int)
@@ -149,6 +150,8 @@ func restore_token(token_b64: String) -> bool:
 	return _token.size() == 32 and not _qr.is_empty() and (not _host_candidates.is_empty() or not _address_override.is_empty())
 
 func reset_endpoints() -> void:
+	for host in _host_candidates:
+		IP.clear_cache(host)
 	_endpoints.clear()
 	_endpoints_resolved = false
 	_active_index = -1
@@ -224,7 +227,6 @@ func check_connection() -> bool:
 func _ensure_endpoints() -> void:
 	if _endpoints_resolved:
 		return
-	_endpoints_resolved = true
 	var entries: Array = []
 	if not _address_override.is_empty():
 		for address in _address_override:
@@ -253,6 +255,7 @@ func _ensure_endpoints() -> void:
 	var port := int(_qr.get("port", 0))
 	var cert := str(_qr.get("cert_der_b64", ""))
 	var seen := {}
+	var found: Array[Dictionary] = []
 	for item in scored:
 		var entry: Dictionary = item.entry
 		var address := str(entry.address)
@@ -267,10 +270,12 @@ func _ensure_endpoints() -> void:
 		var url_host := address
 		if ":" in address and not address.begins_with("["):
 			url_host = "[" + address + "]"
-		_endpoints.append({"url": "https://%s:%d" % [url_host, port], "tls": tls,
+		found.append({"url": "https://%s:%d" % [url_host, port], "tls": tls,
 			"address": address, "server_name": server_name})
-	if not _endpoints.is_empty():
-		_active_index = 0
+	# 解析结果为空不缓存，下次请求重新解析。
+	_endpoints = found
+	_endpoints_resolved = not found.is_empty()
+	_active_index = 0 if _endpoints_resolved else -1
 
 func _resolve_host_async(host: String) -> Array[String]:
 	var result: Array[String] = []
@@ -323,10 +328,6 @@ func _resolve_host_async(host: String) -> Array[String]:
 					var clean := str(address).strip_edges()
 					if clean.is_valid_ip_address() and not result.has(clean):
 						result.append(clean)
-			if result.is_empty():
-				var single := IP.resolve_hostname(host, IP.TYPE_IPV4)
-				if not single.is_empty() and single.is_valid_ip_address():
-					result.append(single)
 	return result
 
 static func order_addresses(addresses: Array, local_ips: Array) -> Array[String]:
@@ -430,7 +431,7 @@ func _request(method: int, path: String, body: PackedByteArray, status: int, sig
 			headers.append_array(["X-SH-Device: " + _device, "X-SH-Timestamp: " + timestamp,
 				"X-SH-Nonce: " + nonce, "X-SH-Sig: " + signature])
 		var request := HTTPRequest.new()
-		request.timeout = ATTEMPT_TIMEOUT
+		request.timeout = UPLOAD_TIMEOUT if "/captures" in path else ATTEMPT_TIMEOUT
 		request.max_redirects = 0
 		request.body_size_limit = 2 * 1024 * 1024
 		add_child(request)
@@ -464,6 +465,8 @@ func _request(method: int, path: String, body: PackedByteArray, status: int, sig
 				last_error = str(last_body.get("error", "service_unavailable"))
 			return {}
 		return last_body
+	# 全部地址不通：电脑可能换了地址，下次重新解析。
+	reset_endpoints()
 	last_status = 0
 	last_error = "unreachable"
 	last_body = {}

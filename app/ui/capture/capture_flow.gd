@@ -17,6 +17,10 @@ var _bonjour: Object
 var _scanner: Object
 var _sync: Node
 var _client = Sync.new()
+# 扫码配对单独用一个客户端，保存成功后才换成 _client。
+var _pairing = _client
+# 每次开始扫码、返回、进入清单都换号；旧号的结果丢弃。
+var _flow := 0
 var _content: VBoxContainer
 var _margin: MarginContainer
 var _scroll: ScrollContainer
@@ -52,8 +56,7 @@ func _ready() -> void:
 	resized.connect(_on_resized)
 	add_child(_client)
 	_sync = _client
-	if _client.has_signal("attempt"):
-		_client.attempt.connect(_on_attempt)
+	_client.attempt.connect(_on_attempt.bind(_client))
 	for id in ["RoomPlanBridge", "KeychainBridge", "BonjourBridge", "QRScannerBridge"]:
 		if not Engine.has_singleton(id):
 			continue
@@ -118,11 +121,16 @@ func _scrollable_now() -> bool:
 	var bar := _scroll.get_v_scroll_bar()
 	return bar != null and bar.max_value > bar.page + 1.0
 
-func _on_attempt(_address: String, index: int, total: int) -> void:
-	if is_instance_valid(_progress_label):
+func _on_attempt(_address: String, index: int, total: int, client: Object) -> void:
+	if client == _pairing and is_instance_valid(_progress_label):
 		_progress_label.text = "正在尝试连接电脑（%d/%d）…" % [index, total]
 
+func _next_flow() -> void:
+	_flow += 1
+	_busy = false
+
 func enter(config: Dictionary, bridge: Object, sync: Node) -> void:
+	_next_flow()
 	if _bridge and _bridge != bridge:
 		_disconnect_bridge()
 	_bridge = bridge
@@ -277,9 +285,11 @@ func _scroll_top() -> void:
 func _show_connecting(message: String) -> void:
 	_layout("正在连接电脑", message)
 	_progress_label = _label("正在尝试连接电脑…", 13)
+	_button("取消", _back_to_source)
 	_page = "connecting"
 
 func _back_to_source() -> void:
+	_next_flow()
 	if _scan_from_room_list and not state.rooms.is_empty():
 		if state.stage != State.Stage.ROOM_LIST:
 			state.stage = State.Stage.ROOM_LIST
@@ -324,6 +334,10 @@ func _start_scan_flow(from_room_list := false) -> void:
 	_scan_from_room_list = from_room_list
 	_notice = ""
 	_progress_label = null
+	_next_flow()
+	_pairing = Sync.new()
+	add_child(_pairing)
+	_pairing.attempt.connect(_on_attempt.bind(_pairing))
 	if _scanner == null:
 		_show_problem("无法使用扫码", "当前设备没有可用的扫码能力，请返回后重试。",
 			"重新检查", _restart_scan, false)
@@ -466,11 +480,13 @@ func _wait_for_discovery(qr: Dictionary) -> String:
 
 func _connect_scanned_qr() -> void:
 	_notice = ""
-	_layout("正在连接电脑", "已识别二维码，正在查找电脑…")
-	_page = "connecting"
+	var flow := _flow
+	_show_connecting("已识别二维码，正在查找电脑…")
 	var discovered := _discovered_host(_pending_qr)
 	if discovered.is_empty() and _pending_payload_host.is_empty():
 		discovered = await _wait_for_discovery(_pending_qr)
+		if flow != _flow:
+			return
 	var hosts: Array[String] = []
 	if not discovered.is_empty():
 		hosts.append(discovered)
@@ -481,10 +497,10 @@ func _connect_scanned_qr() -> void:
 		return
 	_pending_hosts = hosts
 	_pending_device = "iphone-" + Crypto.new().generate_random_bytes(8).hex_encode()
-	if not _client.configure_hosts(hosts, _pending_qr, _pending_device) or _client.pairing_code().is_empty():
+	if not _pairing.configure_hosts(hosts, _pending_qr, _pending_device) or _pairing.pairing_code().is_empty():
 		_show_qr_invalid()
 		return
-	_pending_code = _client.pairing_code()
+	_pending_code = _pairing.pairing_code()
 	await _start_pairing_scan()
 
 func _restart_discovery() -> void:
@@ -503,7 +519,10 @@ func _retry_scan_host() -> void:
 
 func _start_pairing_scan() -> void:
 	_show_connecting("正在等待电脑确认…")
-	var started := await _client.start_pairing()
+	var flow := _flow
+	var started: bool = await _pairing.start_pairing()
+	if flow != _flow:
+		return
 	if not started:
 		_handle_pair_start_error(_retry_scan_pairing)
 		return
@@ -513,18 +532,21 @@ func _retry_scan_pairing() -> void:
 	if _pending_qr.is_empty() or _pending_hosts.is_empty():
 		_restart_scan()
 		return
-	_client.reset_endpoints()
+	_pairing.reset_endpoints()
 	_show_connecting("正在重试连接电脑…")
-	var started := await _client.start_pairing()
+	var flow := _flow
+	var started: bool = await _pairing.start_pairing()
+	if flow != _flow:
+		return
 	if not started:
 		_handle_pair_start_error(_retry_scan_pairing)
 		return
 	_show_code_verify(_pending_code)
 
 func _handle_pair_start_error(retry_action: Callable) -> void:
-	if _client.last_status == 400 or _client.last_error == "pair_started":
+	if _pairing.last_status == 400 or _pairing.last_error == "pair_started":
 		_show_pair_again()
-	elif _client.last_status == 403 or _client.last_error == "expired":
+	elif _pairing.last_status == 403 or _pairing.last_error == "expired":
 		_show_qr_expired()
 	else:
 		_show_connect_problem(retry_action)
@@ -548,16 +570,19 @@ func _confirm_short_code() -> void:
 		return
 	_busy = true
 	_show_connecting("正在核对短码并连接电脑…")
-	var result: Dictionary = await _client.pair(_pending_code)
+	var flow := _flow
+	var result: Dictionary = await _pairing.pair(_pending_code)
+	if flow != _flow:
+		return
 	_busy = false
 	if result.is_empty():
-		var error: String = str(_client.last_error)
-		if _client.last_status == 403:
+		var error: String = str(_pairing.last_error)
+		if _pairing.last_status == 403:
 			_show_problem("短码核对失败", "短码不一致，或二维码已过期/已使用，连接被电脑拒绝。\n请重新扫码获取新的二维码；如果电脑上的二维码还在，请在电脑上重新点「配对手机」生成新的二维码。",
 				"重新扫码", _restart_scan, false)
-		elif _client.last_status == 400:
+		elif _pairing.last_status == 400:
 			_show_pair_again()
-		elif _client.last_status == 503:
+		elif _pairing.last_status == 503:
 			_show_problem("电脑无法保存配对", "电脑端没能保存配对信息（%s）。\n请检查电脑端后重新点「配对手机」生成二维码，再重新扫码。" % error,
 				"重新扫码", _restart_scan, false)
 		else:
@@ -581,7 +606,10 @@ func _confirm_short_code() -> void:
 
 func _fetch_homes_and_rooms(token: String) -> void:
 	_show_connecting("已连接电脑，正在读取家庭信息…")
-	var homes: Dictionary = await _client.fetch_homes()
+	var flow := _flow
+	var homes: Dictionary = await _pairing.fetch_homes()
+	if flow != _flow:
+		return
 	if homes.is_empty():
 		_show_problem("读取家庭信息失败", "配对成功，但没读到电脑上的家庭信息。\n请确认电脑已开机且在同一 Wi-Fi，然后点「重试读取」。",
 			"重试读取", _fetch_homes_and_rooms.bind(token), true)
@@ -591,10 +619,13 @@ func _fetch_homes_and_rooms(token: String) -> void:
 		await _fetch_rooms_for_home(str(ids[0]), token)
 		return
 	_layout("正在读取家庭信息", "电脑上有多个家庭，正在读取家庭名称…")
+	_button("取消", _back_to_source)
 	_page = "loading"
 	var names := {}
 	for id in ids:
-		var meta: Dictionary = await _client.fetch_home_meta(str(id))
+		var meta: Dictionary = await _pairing.fetch_home_meta(str(id))
+		if flow != _flow:
+			return
 		names[str(id)] = str(meta.get("name", "")).strip_edges()
 	_layout("选择家庭", "电脑上有多个家庭，请选择要采集的家庭：")
 	_page = "select_home"
@@ -608,7 +639,10 @@ func _fetch_homes_and_rooms(token: String) -> void:
 
 func _fetch_rooms_for_home(home_id: String, token: String) -> void:
 	_show_connecting("已连接电脑，正在读取房间清单…")
-	var rooms: Dictionary = await _client.fetch_rooms(home_id)
+	var flow := _flow
+	var rooms: Dictionary = await _pairing.fetch_rooms(home_id)
+	if flow != _flow:
+		return
 	if rooms.is_empty():
 		_show_problem("没有读到房间", "配对成功，但没有读到可采集的房间。\n请先在电脑上完成地图编辑并发布地图，然后点「重试读取」。",
 			"重试读取", _fetch_rooms_for_home.bind(home_id, token), true)
@@ -643,6 +677,11 @@ func _continue_without_keychain(settings: Dictionary) -> void:
 	_local_net_notice = ""
 	_connection_notice = ""
 	_connection_failed = false
+	_use_paired(settings)
+
+func _use_paired(settings: Dictionary) -> void:
+	_client = _pairing
+	_connection_checking = false
 	enter(settings, _bridge, _client)
 
 func _save_connection(settings: Dictionary, token: String) -> void:
@@ -663,7 +702,7 @@ func _save_connection(settings: Dictionary, token: String) -> void:
 	_local_net_notice = ""
 	_connection_notice = ""
 	_connection_failed = false
-	enter(settings, _bridge, _client)
+	_use_paired(settings)
 
 func _parse_json(text: String) -> Variant:
 	var parser := JSON.new()
@@ -686,18 +725,15 @@ func _check_saved_connection() -> void:
 	if _client._token.size() != 32 or state.stage != State.Stage.ROOM_LIST:
 		return
 	_connection_checking = true
-	var ok: bool = await _client.check_connection()
+	var client = _client
+	var ok: bool = await client.check_connection()
+	if client != _client:
+		return
 	_connection_checking = false
-	if ok:
-		_connection_failed = false
-		_connection_notice = ""
-		if _page == "room_list":
-			_render()
-	else:
-		_connection_failed = true
-		_connection_notice = "暂时没连上电脑：请确认电脑已开机、与手机连接同一个 Wi-Fi，然后点「重试连接」。"
-		if state.stage == State.Stage.ROOM_LIST:
-			_render()
+	_connection_failed = not ok
+	_connection_notice = "" if ok else "暂时没连上电脑：请确认电脑已开机、与手机连接同一个 Wi-Fi，然后点「重试连接」。"
+	if _page == "room_list":
+		_render()
 
 func _retry_saved_connection() -> void:
 	if _connection_checking:
@@ -707,8 +743,11 @@ func _retry_saved_connection() -> void:
 	_connection_notice = "正在重新连接电脑…"
 	if state.stage == State.Stage.ROOM_LIST:
 		_render()
-	_client.reset_endpoints()
-	var ok: bool = await _client.check_connection()
+	var client = _client
+	client.reset_endpoints()
+	var ok: bool = await client.check_connection()
+	if client != _client:
+		return
 	_connection_checking = false
 	if ok:
 		_connection_failed = false
@@ -717,7 +756,7 @@ func _retry_saved_connection() -> void:
 	else:
 		_connection_failed = true
 		_connection_notice = "仍然没连上电脑：请确认电脑已开机、与手机连接同一个 Wi-Fi，然后点「重试连接」。"
-	if state.stage == State.Stage.ROOM_LIST:
+	if _page == "room_list":
 		_render()
 
 func _peer_found(id: String, _name: String, host: String, port: int, txt: Dictionary) -> void:
@@ -744,7 +783,7 @@ func _local_net_denied(_code: int) -> void:
 	_local_net_notice = _notice
 	if _page == "code" and not _pending_code.is_empty():
 		_show_code_verify(_pending_code)
-	elif state.stage == State.Stage.ROOM_LIST and not state.rooms.is_empty():
+	elif _page == "room_list":
 		_connection_failed = true
 		_connection_notice = _notice
 		_render()

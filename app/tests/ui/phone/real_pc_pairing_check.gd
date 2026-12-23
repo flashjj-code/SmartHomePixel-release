@@ -1,6 +1,6 @@
 extends SceneTree
 
-# Isolated real-PC acceptance for 1.0.4 (run on Windows from an isolated worktree):
+# Isolated real-PC acceptance for 1.0.5 (run on Windows from an isolated worktree):
 #   $env:APPDATA = "<temp>/appdata"; $env:PYTHONPATH = "<temp>/pylibs"
 #   godot --path app --rendering-driver opengl3 --position -32000,-32000 \
 #     -s res://tests/ui/phone/real_pc_pairing_check.gd -- --capture --evidence=<dir>
@@ -565,8 +565,8 @@ func run() -> void:
 	if not qr_multi.is_empty():
 		var inner: Dictionary = qr_multi.decoded.qr
 		var local_ips := IP.get_local_addresses()
-		var ordered := Sync.order_addresses(["100.125.137.68", "198.18.0.1", "192.168.31.50", "127.0.0.1"], local_ips)
-		log_line("order_addresses_sample=%s local_has_31=%s" % [JSON.stringify(ordered), str(local_ips.has("192.168.31.136"))])
+		var ordered := Sync.order_addresses(["203.0.113.10", "198.51.100.10", "192.0.2.10", "127.0.0.1"], local_ips)
+		log_line("order_addresses_sample=%s" % JSON.stringify(ordered))
 		var multi := Sync.new()
 		root.add_child(multi)
 		var configured := multi.configure_addresses(["192.168.250.250", "127.0.0.1"], inner, "multi-phone", "localhost")
@@ -678,7 +678,7 @@ func run() -> void:
 	var names_phone := await new_phone(FileKeychain.new(key_path + "-names"), FixtureBridge.new())
 	var stub := StubClient.new()
 	stub.selected_name = "二号家庭"
-	names_phone._client = stub
+	names_phone._pairing = stub
 	var one_host: Array[String] = ["localhost"]
 	names_phone._pending_hosts = one_host
 	names_phone._pending_qr = (qr_a.decoded.qr as Dictionary).duplicate() if not qr_a.is_empty() else {}

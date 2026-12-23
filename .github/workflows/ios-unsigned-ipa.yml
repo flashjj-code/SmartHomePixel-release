@@ -88,6 +88,8 @@ jobs:
           set -euo pipefail
           "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/check_ios_entry.gd -- --capture 2>&1 | tee "$RUNNER_TEMP/phone-entry-check.log"
           grep -q '^PASS: phone entry font/layout/touch checks' "$RUNNER_TEMP/phone-entry-check.log"
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/stale_session_check.gd 2>&1 | tee "$RUNNER_TEMP/stale-session-check.log"
+          grep -q '^STALE_SESSION: PASS' "$RUNNER_TEMP/stale-session-check.log"
       - id: sim_engine
         name: Build arm64 simulator engine
         timeout-minutes: 25
@@ -392,7 +394,7 @@ jobs:
           info="$app/Info.plist"
           plutil -lint "$info"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.4"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.5"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
           plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
@@ -413,18 +415,18 @@ jobs:
             echo "unexpected code signature on app" >&2
             exit 1
           fi
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.4.ipa"
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.5.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry SmartHomePixel-unsigned-1.0.4.ipa Payload
-          unzip -tq SmartHomePixel-unsigned-1.0.4.ipa
-          ls -l SmartHomePixel-unsigned-1.0.4.ipa
+          zip -qry SmartHomePixel-unsigned-1.0.5.ipa Payload
+          unzip -tq SmartHomePixel-unsigned-1.0.5.ipa
+          ls -l SmartHomePixel-unsigned-1.0.5.ipa
       - name: Upload simulator smoke evidence
         if: ${{ !cancelled() && steps.sim_smoke.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-simulator-smoke-1.0.4
+          name: ios-simulator-smoke-1.0.5
           path: ${{ runner.temp }}/sim-smoke/*
           if-no-files-found: ignore
       - name: Upload logs on failure
@@ -442,6 +444,6 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartHomePixel-unsigned-ipa-1.0.4
-          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.4.ipa
+          name: SmartHomePixel-unsigned-ipa-1.0.5
+          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.5.ipa
           if-no-files-found: error

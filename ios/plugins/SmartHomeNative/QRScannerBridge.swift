@@ -68,6 +68,7 @@ final class QRScannerViewController: UIViewController {
     func layoutScanner() {
         let bounds = view.bounds
         previewLayer.frame = bounds
+        applyPreviewOrientation()
         guard bounds.width > 0, bounds.height > 0 else { return }
         let safe = view.safeAreaInsets
         let margin: CGFloat = 12
@@ -90,6 +91,24 @@ final class QRScannerViewController: UIViewController {
         frameView.isHidden = side < 60
     }
 
+    private func applyPreviewOrientation() {
+        guard let connection = previewLayer.connection,
+              let orientation = view.window?.windowScene?.interfaceOrientation else { return }
+        if #available(iOS 17.0, *) {
+            let angle: CGFloat
+            switch orientation {
+            case .landscapeRight: angle = 0
+            case .landscapeLeft: angle = 180
+            case .portraitUpsideDown: angle = 270
+            default: angle = 90
+            }
+            if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        } else if connection.isVideoOrientationSupported,
+                  let video = AVCaptureVideoOrientation(rawValue: orientation.rawValue) {
+            connection.videoOrientation = video
+        }
+    }
+
     @objc private func cancelTapped() {
         onCancel?()
     }
@@ -105,6 +124,7 @@ public final class QRScannerBridge: NSObject, AVCaptureMetadataOutputObjectsDele
     private var starting = false
     private var permissionPending = false
     private var generation = 0
+    private var activeOutput: AVCaptureOutput?
     private var runtimeToken: NSObjectProtocol?
     private var interruptedToken: NSObjectProtocol?
 
@@ -214,20 +234,22 @@ public final class QRScannerBridge: NSObject, AVCaptureMetadataOutputObjectsDele
         if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
         session.commitConfiguration()
         if !session.isRunning { session.startRunning() }
-        dispatchStartResult(gen, code: session.isRunning ? 0 : 1005)
+        dispatchStartResult(gen, code: session.isRunning ? 0 : 1005, output: output)
     }
 
-    private func dispatchStartResult(_ gen: Int, code: Int) {
+    private func dispatchStartResult(_ gen: Int, code: Int, output: AVCaptureOutput? = nil) {
         DispatchQueue.main.async { [weak self] in
-            self?.finishStart(gen, code: code)
+            self?.finishStart(gen, code: code, output: output)
         }
     }
 
-    private func finishStart(_ gen: Int, code: Int) {
+    private func finishStart(_ gen: Int, code: Int, output: AVCaptureOutput?) {
         guard generation == gen else { return }
         starting = false
         if code == 0 {
             scanning = true
+            activeOutput = output
+            presenter?.view.setNeedsLayout()
             return
         }
         failCurrent(code)
@@ -247,6 +269,7 @@ public final class QRScannerBridge: NSObject, AVCaptureMetadataOutputObjectsDele
 
     private func stopActive() {
         generation += 1
+        activeOutput = nil
         scanning = false
         starting = false
         if let controller = presenter {
@@ -271,7 +294,8 @@ public final class QRScannerBridge: NSObject, AVCaptureMetadataOutputObjectsDele
         for object in metadataObjects {
             guard let code = object as? AVMetadataMachineReadableCodeObject,
                   code.type == .qr, let value = code.stringValue, !value.isEmpty else { continue }
-            if !scanning && !starting { return }
+            // 只认本次扫码的输出；上一次排队中的识别结果丢弃。
+            if !scanning || output !== activeOutput { return }
             stopActive()
             event?("qr_scanned", [value])
             return

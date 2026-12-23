@@ -65,7 +65,9 @@ func label_at(parent,s,x,y,w,h,fs := 14,ink := "ink"):
 	l.add_theme_color_override("font_color",wood.tone(ink))
 	l.add_theme_font_size_override("font_size",fs)
 	if fs in [15,16,24]:
-		l.add_theme_font_override("font",wood.bold_font())
+		var font = wood.default_font.duplicate()
+		font.font_weight = 700
+		l.add_theme_font_override("font",font)
 	return l
 
 func button(parent,s,x,y,w,h,fn,fill := "surface",fs := 14,border := 2):

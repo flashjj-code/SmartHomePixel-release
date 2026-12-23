@@ -360,7 +360,7 @@ func _run_walkthrough() -> void:
 	var key_page := await _wait_until(func(): return find_label("无法保存配对信息") != null, 12000)
 	if not key_page:
 		_fail("keychain failure page not shown")
-		_log("debug_keychain_missing=" + _client_debug() + " pair_started=" + str(capture._client._pair_started) + " body=" + str(capture._client.last_body) + " pending_code=" + str(capture._pending_code) + " pairing_code=" + str(capture._client.pairing_code()) + " page=" + _visible_text().replace("\n", " | "))
+		_log("debug_keychain_missing=" + _client_debug() + " pair_started=" + str(capture._pairing._pair_started) + " body=" + str(capture._pairing.last_body) + " pending_code=" + str(capture._pending_code) + " pairing_code=" + str(capture._pairing.pairing_code()) + " page=" + _visible_text().replace("\n", " | "))
 		inspect("keychain_missing")
 		finish()
 		return
@@ -505,7 +505,7 @@ func _run_walkthrough() -> void:
 	# 13) Home selection displays names, not ids (stub client; PC data name source checked in local test).
 	if find_label("房间清单") != null:
 		var stub := StubClient.new()
-		capture._client = stub
+		capture._pairing = stub
 		var one_host: Array[String] = ["localhost"]
 		capture._pending_hosts = one_host
 		var placeholder_qr := {"port": 48271, "cert_der_b64": "", "pc_id": "stub"}
@@ -624,7 +624,7 @@ func _visible_text() -> String:
 func _client_debug() -> String:
 	if not is_instance_valid(capture) or capture._client == null:
 		return "client=null"
-	var client = capture._client
+	var client = capture._pairing
 	return "hosts=%s endpoints=%d tried=%s err=%s status=%d attempts=%d resp=%s" % [
 		str(client._host_candidates), client._endpoints.size(), str(client.last_addresses_tried),
 		str(client.last_error), int(client.last_status), int(client.last_attempts), str(client.last_response)]
