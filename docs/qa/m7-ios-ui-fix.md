@@ -4,6 +4,21 @@
 > 分支：`feat/m7-ios-ui-fix`；代码状态 `367bca0`（本文件提交随后的 docs 提交）。  
 > 版本：`1.0.4`（项目版本、导出配置、IPA、artifact 全改为 1.0.4；旧 1.0.0/1.0.1/1.0.2/1.0.3 包保留未覆盖）。
 
+## 0. 1.0.5（第 2 轮复测返工，当前版本）
+
+> 代码与验收脚本提交 `181ea98`（公开快照 `5a33886`）；下文 1.0.4 各节为历史记录。
+
+- 旧结果丢弃：扫码配对用独立客户端，流程换号后旧结果不再改页面；「正在连接电脑」页有「取消」。
+- 删除界面线程同步解析；解析为空或全部地址不通时不缓存，下次重新解析并清 DNS 缓存；上传超时 15 秒。
+- 扫码预览随界面方向旋转；只认本次扫码输出的识别结果。
+- 随包字体只用于手机，电脑端 `wood.gd`、`controls.gd` 与 `6f27aa4` 一致。
+- 公开仓测试脚本里的真实内网 / Tailscale 地址已换成示例地址；推送前跑 `tools/scan_public_snapshot.py`。公开仓历史未改写。
+- 回归测试 `app/tests/ui/phone/stale_session_check.gd`：修复前 11 项失败，修复后全过。
+- 验收脚本：有效码临扫码前才出码，记录出码、扫码时间与电脑返回。
+- 云端同一提交连续 2 次通过：<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51250872992>、<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51250889482>（各重跑过 1 次：首次 GitHub 未分配到 macOS 机器，0 步）。
+- 产物：`Downloads/smarthome-v1-ipa/SmartHomePixel-unsigned-1.0.5.ipa`（SHA-256 `7E3095EF5B71F5A9170616723F33707C45E57BFFF99F3007849795FAA3B2F019`）；截图 `Downloads/smarthome-v1-ipa/simulator-smoke-1.0.5/`。
+- 未验证：真机相机与横屏画面方向、真机 Bonjour / Wi-Fi、签名安装后的钥匙串。
+
 ## 1. 1.0.4 返工逐项
 
 ### 1.1 正式电脑端包装二维码与解析
