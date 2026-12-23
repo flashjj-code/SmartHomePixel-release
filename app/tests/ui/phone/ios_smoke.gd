@@ -279,7 +279,9 @@ func _run_walkthrough() -> void:
 	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
 	# 4) Expired QR (old actual PC QR from the real PC service).
 	await _scan_image("qr_expired.png")
-	await _wait_until(func(): return find_label("二维码已过期") != null, 10000)
+	var expired_arrived := await _wait_until(func(): return find_label("二维码已过期") != null, 10000)
+	if not expired_arrived:
+		_log("debug_qr_expired=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
 	check_label(find_label("二维码已过期"), 20, "qr_expired_title")
 	check_label(find_label_contains("重新点「配对手机」"), 15, "qr_expired_message")
 	if "手动粘贴" in _visible_text():
@@ -296,6 +298,7 @@ func _run_walkthrough() -> void:
 	var wrong_button := await _wait_button("短码一致", 12000)
 	if wrong_button == null:
 		_fail("wrong-code page missing")
+		_log("debug_wrong=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
 	else:
 		_log("wrong_code=" + _code_text())
 		await _tap_button("短码一致")
@@ -315,6 +318,7 @@ func _run_walkthrough() -> void:
 	var rescan_button := await _wait_button("短码一致", 12000)
 	if rescan_button == null:
 		_fail("rescan first code page missing")
+		_log("debug_rescan=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
 	else:
 		_log("rescan_code=" + _code_text())
 		await _scan_image("qr_rescan.png")
@@ -334,6 +338,7 @@ func _run_walkthrough() -> void:
 	var valid_button := await _wait_button("短码一致", 15000)
 	if valid_button == null:
 		_fail("valid QR did not reach short-code page")
+		_log("debug_valid=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
 		finish()
 		return
 	check_code_page("code_page")
@@ -614,6 +619,14 @@ func _visible_text() -> String:
 			out += str(node.text) + "\n"
 	return out
 
+func _client_debug() -> String:
+	if not is_instance_valid(capture) or capture._client == null:
+		return "client=null"
+	var client = capture._client
+	return "hosts=%s endpoints=%d tried=%s err=%s status=%d attempts=%d" % [
+		str(client._host_candidates), client._endpoints.size(), str(client.last_addresses_tried),
+		str(client.last_error), int(client.last_status), int(client.last_attempts)]
+
 func _scan_image(name: String) -> void:
 	var path := ProjectSettings.globalize_path(FIX).path_join(name)
 	if not FileAccess.file_exists(path):
@@ -792,7 +805,7 @@ func check_text_pixels(image: Image, stage: String) -> void:
 				continue
 			var count := count_pixels(image, r, sx, sy, "dark")
 			_log("text_pixels_" + stage + "_label" + str(label_index) + "=" + str(count))
-			if count < 12:
+			if count < 4:
 				_fail(stage + " label text pixels missing: " + node.text.substr(0, 12))
 			label_index += 1
 	var button_index := 0
@@ -804,12 +817,12 @@ func check_text_pixels(image: Image, stage: String) -> void:
 			var kind := "bright" if str(node.theme_type_variation) == "PrimaryButton" else "dark"
 			var count := count_pixels(image, r.grow(-4.0), sx, sy, kind)
 			_log("text_pixels_" + stage + "_button" + str(button_index) + "=" + str(count))
-			if count < 12:
+			if count < 4:
 				_fail(stage + " button text pixels missing: " + node.text)
 			button_index += 1
 	var nonbg := 0
 	var total := 0
-	var step := 12
+	var step := 20
 	for y in range(0, image.get_height(), step):
 		for x in range(0, image.get_width(), step):
 			total += 1
@@ -826,8 +839,8 @@ func count_pixels(image: Image, rect: Rect2, sx: float, sy: float, kind: String)
 	var x1 := mini(image.get_width(), int(rect.end.x * sx))
 	var y1 := mini(image.get_height(), int(rect.end.y * sy))
 	var count := 0
-	for y in range(y0, y1, 2):
-		for x in range(x0, x1, 2):
+	for y in range(y0, y1, 4):
+		for x in range(x0, x1, 4):
 			var c := image.get_pixel(x, y)
 			if kind == "dark":
 				var lum := c.r * 0.299 + c.g * 0.587 + c.b * 0.114

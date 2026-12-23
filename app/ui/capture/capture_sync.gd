@@ -263,6 +263,9 @@ func _ensure_endpoints() -> void:
 
 func _resolve_host_async(host: String) -> Array[String]:
 	var result: Array[String] = []
+	if host == "localhost":
+		result.append("127.0.0.1")
+		return result
 	for ip_type in [IP.TYPE_IPV4, IP.TYPE_ANY]:
 		var item := IP.resolve_hostname_queue_item(host, ip_type)
 		if item == IP.RESOLVER_INVALID_ID:
@@ -274,7 +277,7 @@ func _resolve_host_async(host: String) -> Array[String]:
 			if state == IP.RESOLVER_STATUS_DONE:
 				done = true
 				break
-			if state == IP.RESOLVER_STATUS_ERROR or state == IP.RESOLVER_STATUS_NONE:
+			if state == IP.RESOLVER_STATUS_ERROR:
 				break
 			await get_tree().process_frame
 		if done:
@@ -294,6 +297,25 @@ func _resolve_host_async(host: String) -> Array[String]:
 		IP.erase_resolve_item(item)
 		if not result.is_empty():
 			break
+	if result.is_empty() and not host.is_valid_ip_address():
+		# Queue resolver unavailable/timed out: resolve in a worker thread so the UI
+		# thread keeps running while DNS/mDNS is queried.
+		var thread := Thread.new()
+		var started := thread.start(func() -> PackedStringArray:
+			return IP.resolve_hostname_addresses(host, IP.TYPE_IPV4))
+		if started == OK:
+			while thread.is_alive():
+				await get_tree().process_frame
+			var fallback: Variant = thread.wait_to_finish()
+			if fallback is PackedStringArray:
+				for address in fallback:
+					var clean := str(address).strip_edges()
+					if clean.is_valid_ip_address() and not result.has(clean):
+						result.append(clean)
+			if result.is_empty():
+				var single := IP.resolve_hostname(host, IP.TYPE_IPV4)
+				if not single.is_empty() and single.is_valid_ip_address():
+					result.append(single)
 	return result
 
 static func order_addresses(addresses: Array, local_ips: Array) -> Array[String]:

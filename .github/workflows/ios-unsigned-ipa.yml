@@ -178,10 +178,10 @@ jobs:
             local launcher=$!
             local container
             container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data)"
-            local report=""
+            local user_dir="$container/Documents"
+            local report="$user_dir/ui-smoke/report-$tag.txt"
             for poll in $(seq 1 480); do
-              report="$(find "$container" -name "report-$tag.txt" -path '*ui-smoke*' -print -quit 2>/dev/null || true)"
-              if [ -n "$report" ]; then break; fi
+              if [ -f "$report" ]; then break; fi
               if ! kill -0 "$launcher" 2>/dev/null; then
                 echo "app exited before writing report ($tag)" >&2
                 cat "$log" >&2 || true
@@ -190,7 +190,7 @@ jobs:
               fi
               sleep 1
             done
-            if [ -z "$report" ]; then
+            if [ ! -f "$report" ]; then
               echo "report timeout ($tag)" >&2
               cat "$log" >&2 || true
               xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
@@ -205,7 +205,7 @@ jobs:
               return 1
             fi
             cp "$report" "$smoke_dir/report-$tag.txt"
-            find "$container" -path '*ui-smoke*' -name '*.png' -exec cp {} "$smoke_dir/" \;
+            cp "$user_dir/ui-smoke/"*.png "$smoke_dir/" 2>/dev/null || true
             xcrun simctl io "$udid" screenshot "$smoke_dir/host-$tag.png" || true
             cat "$smoke_dir/report-$tag.txt"
             grep -q '^SMOKE_RESULT: PASS$' "$smoke_dir/report-$tag.txt"
@@ -311,9 +311,8 @@ jobs:
           cp "$pc_dir/rescan/qr_actual.png" "$smoke_dir/actual-pc-rescan-qr.png"
           cp "$pc_dir"/valid/info.json "$smoke_dir/actual-pc-valid-info.json"
           container13="$(xcrun simctl get_app_container "$udid13" com.example.smarthomepixel data)"
-          smoke_user="$(find "$container13" -type d -name ui-smoke -print -quit)"
-          test -n "$smoke_user"
-          user_dir="$(dirname "$smoke_user")"
+          user_dir="$container13/Documents"
+          test -d "$user_dir/ui-smoke"
           mkdir -p "$user_dir/ui-fixture"
           cp "$pc_dir/fixtures/"* "$user_dir/ui-fixture/"
           echo "[smoke] fixtures copied to $user_dir/ui-fixture"
