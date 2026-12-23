@@ -123,7 +123,7 @@ jobs:
           pc_dir="$RUNNER_TEMP/real-pc"
           rm -rf "$smoke_dir" "$pc_dir"
           mkdir -p "$smoke_dir" "$pc_dir/valid" "$pc_dir/wrong" "$pc_dir/rescan" "$pc_dir/restore" "$pc_dir/fixtures"
-          trap 'for d in valid wrong rescan restore; do for f in pin.txt heartbeat.txt info.json harness.log harness-error.txt; do if [ -f "$pc_dir/$d/$f" ]; then cp "$pc_dir/$d/$f" "$smoke_dir/pc-$d-$f" 2>/dev/null || true; fi; done; done' EXIT
+          trap 'for d in valid wrong rescan restore; do for f in qr-times.txt pin.txt heartbeat.txt info.json harness.log harness-error.txt; do if [ -f "$pc_dir/$d/$f" ]; then cp "$pc_dir/$d/$f" "$smoke_dir/pc-$d-$f" 2>/dev/null || true; fi; done; done' EXIT
           PY="python3"
           if ! "$PY" -c 'import cryptography, qrcode, PIL, zxingcpp' >/dev/null 2>&1; then
             python3 -m venv "$RUNNER_TEMP/pyenv"
@@ -159,6 +159,33 @@ jobs:
           xcrun simctl uninstall "$udid13" com.example.smarthomepixel >/dev/null 2>&1 || true
           xcrun simctl install "$udid13" "$sim_app"
           echo "[smoke] installed fresh on iPhone 13 Pro"
+          # 手机走查临扫码前写 need_<name>，这时才让对应电脑端出码（正式码有效期 180 秒）。
+          serve_qr() {
+            local fix="$1" name mode src dst ready
+            for name in valid wrong rescan; do
+              [ -f "$fix/need_$name" ] || continue
+              rm -f "$fix/need_$name"
+              mode="$name"
+              if [ "$name" = valid ]; then
+                touch "$pc_dir/valid/trigger-valid"; ready=valid-ready.txt
+                src="$pc_dir/valid/qr_valid.png"; dst=qr_valid.png
+              else
+                touch "$pc_dir/$mode/trigger"; ready=harness-ready.txt
+                src="$pc_dir/$mode/qr_actual.png"; dst=qr_rescan.png
+              fi
+              for poll in $(seq 1 240); do [ -f "$pc_dir/$mode/$ready" ] && break; sleep 0.25; done
+              test -f "$pc_dir/$mode/$ready"
+              grep -q '"test":true' "$pc_dir/$mode/info.json"
+              grep -q '"connection_null":true' "$pc_dir/$mode/info.json"
+              if [ "$name" = wrong ]; then
+                "$PY" "$pc_dir/genfix.py" "$pc_dir" wrongcode
+                src="$pc_dir/fixtures/qr_wrongcode.png"; dst=qr_wrongcode.png
+              fi
+              cp "$src" "$fix/$dst.tmp" && mv "$fix/$dst.tmp" "$fix/$dst"
+              cp "$src" "$smoke_dir/actual-pc-$name-qr.png"
+              echo "[smoke] $(date +%s) served $dst: $(tail -1 "$pc_dir/$mode/qr-times.txt")"
+            done
+          }
           run_smoke() {
             local udid="$1"
             local tag="$2"
@@ -185,6 +212,7 @@ jobs:
             local report="$user_dir/ui-smoke/report-$tag.txt"
             for poll in $(seq 1 480); do
               if [ -f "$report" ]; then break; fi
+              serve_qr "$user_dir/ui-fixture"
               if ! kill -0 "$launcher" 2>/dev/null; then
                 echo "app exited before writing report ($tag)" >&2
                 cat "$log" >&2 || true
@@ -256,30 +284,6 @@ jobs:
               exit 1
             fi
           done
-          # Trigger QR creation now so the 180s session TTL is fresh for the simulator run.
-          touch "$pc_dir/valid/trigger" "$pc_dir/wrong/trigger" "$pc_dir/rescan/trigger"
-          for d in valid wrong rescan; do
-            for poll in $(seq 1 240); do [ -f "$pc_dir/$d/harness-ready.txt" ] && break; sleep 0.5; done
-            if [ ! -f "$pc_dir/$d/harness-ready.txt" ]; then
-              echo "PC harness $d QR generation failed" >&2
-              cat "$pc_dir/$d/harness.log" >&2 || true
-              exit 1
-            fi
-            cat "$pc_dir/$d/info.json"
-            grep -q '"test":true' "$pc_dir/$d/info.json"
-            grep -q '"connection_null":true' "$pc_dir/$d/info.json"
-          done
-          for pair in "valid:$pid_valid" "wrong:$pid_wrong" "rescan:$pid_rescan"; do
-            d="${pair%%:*}"
-            p="${pair##*:}"
-            if ! kill -0 "$p" 2>/dev/null; then
-              echo "PC harness $d exited after ready" >&2
-              cat "$pc_dir/$d/harness.log" >&2 || true
-              exit 1
-            fi
-            port="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$pc_dir/$d/info.json")"
-            echo "[smoke] PC harness $d alive pid=$p port=$port"
-          done
           cat > "$pc_dir/genfix.py" <<'PY'
           import base64, json, os, pathlib, shutil, sys, qrcode, zxingcpp
           from PIL import Image
@@ -292,25 +296,44 @@ jobs:
           def save_qr(name, value):
               text = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"), ensure_ascii=False)
               qrcode.make(text, box_size=8, border=4).save(fix / name)
-          wrong = decode(base / "wrong/qr_actual.png")
-          wrong["qr"]["challenge"] = base64.b64encode(os.urandom(32)).decode()
-          save_qr("qr_wrongcode.png", wrong)
-          shutil.copyfile(base / "rescan/qr_actual.png", fix / "qr_rescan.png")
-          shutil.copyfile(base / "valid/qr_valid.png", fix / "qr_valid.png")
-          shutil.copyfile(base / "valid/qr_expired.png", fix / "qr_expired.png")
-          save_qr("qr-invalid.png", "这不是有效的配对二维码")
-          for name in ["qr_valid.png", "qr_expired.png", "qr_rescan.png"]:
-              d = decode(fix / name)
-              assert "qr" in d and "rooms" in d and len(d["rooms"]) == 15, name
-          w = decode(fix / "qr_wrongcode.png")
-          assert w["qr"]["sid"] == wrong["qr"]["sid"]
+          def check(path):
+              d = decode(path)
+              assert "qr" in d and "rooms" in d and len(d["rooms"]) == 15, path
+          if sys.argv[2:] == ["wrongcode"]:
+              wrong = decode(base / "wrong/qr_actual.png")
+              check(base / "wrong/qr_actual.png")
+              wrong["qr"]["challenge"] = base64.b64encode(os.urandom(32)).decode()
+              save_qr("qr_wrongcode.png", wrong)
+              assert decode(fix / "qr_wrongcode.png")["qr"]["sid"] == wrong["qr"]["sid"]
+          else:
+              shutil.copyfile(base / "valid/qr_expired.png", fix / "qr_expired.png")
+              save_qr("qr-invalid.png", "这不是有效的配对二维码")
+              check(fix / "qr_expired.png")
           print("real PC QR fixtures ok")
           PY
+          # 这里只出过期用的旧码；要配对的码由 serve_qr 在扫码前出。
+          touch "$pc_dir/valid/trigger"
+          for poll in $(seq 1 240); do [ -f "$pc_dir/valid/harness-ready.txt" ] && break; sleep 0.5; done
+          if [ ! -f "$pc_dir/valid/harness-ready.txt" ]; then
+            echo "PC harness valid QR generation failed" >&2
+            cat "$pc_dir/valid/harness.log" >&2 || true
+            exit 1
+          fi
+          cat "$pc_dir/valid/info.json"
+          grep -q '"test":true' "$pc_dir/valid/info.json"
+          grep -q '"connection_null":true' "$pc_dir/valid/info.json"
+          for pair in "valid:$pid_valid" "wrong:$pid_wrong" "rescan:$pid_rescan"; do
+            d="${pair%%:*}"
+            p="${pair##*:}"
+            if ! kill -0 "$p" 2>/dev/null; then
+              echo "PC harness $d exited after ready" >&2
+              cat "$pc_dir/$d/harness.log" >&2 || true
+              exit 1
+            fi
+            echo "[smoke] PC harness $d alive pid=$p"
+          done
           "$PY" "$pc_dir/genfix.py" "$pc_dir"
-          cp "$pc_dir/valid/qr_valid.png" "$smoke_dir/actual-pc-valid-qr.png"
           cp "$pc_dir/valid/qr_expired.png" "$smoke_dir/actual-pc-stale-qr.png"
-          cp "$pc_dir/wrong/qr_actual.png" "$smoke_dir/actual-pc-wrongcode-qr.png"
-          cp "$pc_dir/rescan/qr_actual.png" "$smoke_dir/actual-pc-rescan-qr.png"
           cp "$pc_dir"/valid/info.json "$smoke_dir/actual-pc-valid-info.json"
           container13="$(xcrun simctl get_app_container "$udid13" com.example.smarthomepixel data)"
           user_dir="$container13/Documents"

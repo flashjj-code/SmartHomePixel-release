@@ -13,6 +13,7 @@ var out_dir := ""
 var mode := "valid"
 var stop_file := ""
 var timeout_sec := 600
+var qr_times := ""
 
 func _initialize() -> void:
 	run.call_deferred()
@@ -44,7 +45,11 @@ func make_qr(pc: Node, file_name: String) -> bool:
 	var image: Image = texture_rect.texture.get_image()
 	if image == null or image.is_empty():
 		return false
-	return image.save_png(out_dir.path_join(file_name)) == OK
+	if image.save_png(out_dir.path_join(file_name)) != OK:
+		return false
+	qr_times += "%s generated_at=%.1f expires=%d\n" % [file_name, Time.get_unix_time_from_system(), int(pc.link.session.expires)]
+	write_file("qr-times.txt", qr_times)
+	return true
 
 func run() -> void:
 	for arg in OS.get_cmdline_user_args():
@@ -87,9 +92,10 @@ func run() -> void:
 		await create_timer(0.05).timeout
 	var ok := false
 	if mode == "valid":
+		# 旧码出完立刻换一个会话让它失效；有效码等手机要扫时再出（trigger-valid）。
 		ok = await make_qr(pc, "qr_expired.png")
 		await frames(3)
-		ok = await make_qr(pc, "qr_valid.png") and ok
+		ok = await make_qr(pc, "qr_replaced.png") and ok
 	elif mode == "wrong":
 		ok = await make_qr(pc, "qr_actual.png")
 	elif mode == "rescan":
@@ -109,6 +115,7 @@ func run() -> void:
 		"connection_null": pc.connection == null}
 	write_file("info.json", JSON.stringify(info))
 	write_file("harness-ready.txt", "ready")
+	var valid_pending := mode == "valid"
 	var last_pin := ""
 	var started := Time.get_ticks_msec()
 	var loops := 0
@@ -116,6 +123,10 @@ func run() -> void:
 		if not stop_file.is_empty() and FileAccess.file_exists(stop_file):
 			break
 		loops += 1
+		if valid_pending and FileAccess.file_exists(out_dir.path_join("trigger-valid")):
+			valid_pending = false
+			if await make_qr(pc, "qr_valid.png"):
+				write_file("valid-ready.txt", "ready")
 		if loops % 20 == 0:
 			write_file("heartbeat.txt", "%d %d" % [Time.get_ticks_msec(), loops])
 		if pc.link != null and pc.link.pin.length() == 6 and pc.link.pin != last_pin:

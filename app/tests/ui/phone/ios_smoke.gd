@@ -153,6 +153,7 @@ func _run_restore_pair() -> void:
 	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
 	await _scan_image("qr_restore.png")
 	var code_button := await _wait_button("短码一致", 15000)
+	_log_pc_result("restore_start")
 	if code_button == null:
 		_fail("restore_pair did not reach short-code page")
 		finish()
@@ -283,6 +284,7 @@ func _run_walkthrough() -> void:
 	var expired_arrived := await _wait_until(func(): return find_label("二维码已过期") != null, 10000)
 	if not expired_arrived:
 		_log("debug_qr_expired=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
+	_log_pc_result("expired")
 	check_label(find_label("二维码已过期"), 20, "qr_expired_title")
 	check_label(find_label_contains("重新点「配对手机」"), 15, "qr_expired_message")
 	if "手动粘贴" in _visible_text():
@@ -295,8 +297,9 @@ func _run_walkthrough() -> void:
 	await _tap_button("返回")
 	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
 	# 5) Wrong short code (derived from real PC QR by tampering challenge).
-	await _scan_image("qr_wrongcode.png")
+	await _scan_fresh("wrong", "qr_wrongcode.png")
 	var wrong_button := await _wait_button("短码一致", 12000)
+	_log_pc_result("wrong_start")
 	if wrong_button == null:
 		_fail("wrong-code page missing")
 		_log("debug_wrong=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
@@ -315,8 +318,9 @@ func _run_walkthrough() -> void:
 		await _tap_button("返回")
 		await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
 	# 6) Rescan the same QR while pending -> PC returns 400 -> ask to create a new QR (no Wi-Fi).
-	await _scan_image("qr_rescan.png")
+	await _scan_fresh("rescan", "qr_rescan.png")
 	var rescan_button := await _wait_button("短码一致", 12000)
+	_log_pc_result("rescan_start")
 	if rescan_button == null:
 		_fail("rescan first code page missing")
 		_log("debug_rescan=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
@@ -335,8 +339,9 @@ func _run_walkthrough() -> void:
 		await _tap_button("返回")
 		await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
 	# 7) Valid QR from real PC: short code -> local net event keeps code page -> keychain failure -> continue.
-	await _scan_image("qr_valid.png")
+	await _scan_fresh("valid", "qr_valid.png")
 	var valid_button := await _wait_button("短码一致", 15000)
+	_log_pc_result("valid_start")
 	if valid_button == null:
 		_fail("valid QR did not reach short-code page")
 		_log("debug_valid=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
@@ -638,10 +643,28 @@ func _scan_image(name: String) -> void:
 		_fail("QRScannerBridge missing")
 		return
 	var result: String = str(capture._scanner.scan_image(path))
-	_log("scan_image=" + name + " result=" + result)
+	_log("scan_image=%s result=%s at=%.1f" % [name, result, Time.get_unix_time_from_system()])
 	if result != "ok":
 		_fail("native scan_image failed: " + name)
 	await _frames(2)
+
+# 有效期只有 180 秒：临扫码前才向工作流要码。
+func _scan_fresh(name: String, file: String) -> void:
+	var fix := ProjectSettings.globalize_path(FIX)
+	var path := fix.path_join(file)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	var request := FileAccess.open(fix.path_join("need_" + name), FileAccess.WRITE)
+	request.close()
+	_log("qr_requested=%s at=%.1f" % [file, Time.get_unix_time_from_system()])
+	if not await _wait_until(func(): return FileAccess.file_exists(path), 90000):
+		_fail("workflow did not provide " + file)
+		return
+	await _scan_image(file)
+
+func _log_pc_result(name: String) -> void:
+	_log("pc_result=%s status=%d err=%s at=%.1f" % [name, int(capture._pairing.last_status),
+		str(capture._pairing.last_error), Time.get_unix_time_from_system()])
 
 func _tap_button(text: String) -> void:
 	var button := find_button(text)
