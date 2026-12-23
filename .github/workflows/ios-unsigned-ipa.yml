@@ -430,10 +430,11 @@ jobs:
       - name: Package and verify unsigned IPA
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           app="$APP_PATH"
           info="$app/Info.plist"
           plutil -lint "$info"
+          plutil -p "$info"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
           test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.6"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
@@ -444,7 +445,7 @@ jobs:
           echo "$orient" | grep -q 'UIInterfaceOrientationLandscapeLeft'
           echo "$orient" | grep -q 'UIInterfaceOrientationLandscapeRight'
           grep -a -q 'NotoSansSC-Regular' "$app/SmartHomePixel.pck"
-          ! grep -a -q 'NotoSerifSC' "$app/SmartHomePixel.pck"
+          if grep -a -q 'NotoSerifSC' "$app/SmartHomePixel.pck"; then exit 1; fi
           for entry in 'ui/capture/capture_flow.gdc' 'ui/capture/capture_sync.gdc' 'tests/ui/phone/pc_fixture_service.gdc' 'tests/ui/phone/smoke_keychain.gdc' 'tests/ui/phone/smoke_bridge.gdc' 'tests/ui/phone/real_pc_pairing_check.gdc' 'ui/pc/mijia_connection.gdc' 'ui/pc/pc_sync.gdc' 'ui/pc/pc_use_mode.gdc' 'core/gateway/cloud_miot_transport.gdc'; do
             grep -a -q "$entry" "$app/SmartHomePixel.pck"
           done
@@ -452,7 +453,7 @@ jobs:
           exe="$app/$(plutil -extract CFBundleExecutable raw "$info")"
           test -x "$exe"
           # 模拟器替身不能出现在真机包里。
-          ! grep -a -q 'SMARTHOME_SCAN_STANDIN' "$exe"
+          if grep -a -q 'SMARTHOME_SCAN_STANDIN' "$exe"; then exit 1; fi
           grep -a -q 'RoomCaptureView' "$exe"
           lipo -archs "$exe" | grep -qw arm64
           test ! -d "$app/_CodeSignature"
