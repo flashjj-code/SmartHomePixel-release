@@ -121,6 +121,7 @@ jobs:
           pc_dir="$RUNNER_TEMP/real-pc"
           rm -rf "$smoke_dir" "$pc_dir"
           mkdir -p "$smoke_dir" "$pc_dir/valid" "$pc_dir/wrong" "$pc_dir/rescan" "$pc_dir/restore" "$pc_dir/fixtures"
+          trap 'for d in valid wrong rescan restore; do for f in pin.txt heartbeat.txt info.json harness.log harness-error.txt; do if [ -f "$pc_dir/$d/$f" ]; then cp "$pc_dir/$d/$f" "$smoke_dir/pc-$d-$f" 2>/dev/null || true; fi; done; done' EXIT
           PY="python3"
           if ! "$PY" -c 'import cryptography, qrcode, PIL, zxingcpp' >/dev/null 2>&1; then
             python3 -m venv "$RUNNER_TEMP/pyenv"

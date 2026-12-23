@@ -359,6 +359,7 @@ func _run_walkthrough() -> void:
 	var key_page := await _wait_until(func(): return find_label("无法保存配对信息") != null, 12000)
 	if not key_page:
 		_fail("keychain failure page not shown")
+		_log("debug_keychain_missing=" + _client_debug() + " pair_started=" + str(capture._client._pair_started) + " body=" + str(capture._client.last_body) + " pending_code=" + str(capture._pending_code) + " pairing_code=" + str(capture._client.pairing_code()) + " page=" + _visible_text().replace("\n", " | "))
 		inspect("keychain_missing")
 		finish()
 		return
