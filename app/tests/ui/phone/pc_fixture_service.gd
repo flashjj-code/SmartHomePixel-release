@@ -65,6 +65,8 @@ func run() -> void:
 	pc.data_root = "user://pc-cloud-iso-%d" % Time.get_ticks_usec()
 	root.add_child(pc)
 	await frames(8)
+	# Keep the real PC service responsive for simulator pairing on slow runners.
+	Engine.max_fps = 120
 	if pc.ws == null:
 		write_file("harness-error.txt", "pc workspace not ready")
 		quit(1)

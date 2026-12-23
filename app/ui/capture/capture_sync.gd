@@ -4,7 +4,7 @@ const Pair = preload("res://core/sync/lan_pairing.gd")
 const Protocol = preload("res://core/sync/pair_protocol.gd")
 const Schema = preload("res://core/schema/capture_package_schema.gd")
 const Server = preload("res://core/sync/lan_sync_server.gd")
-const ATTEMPT_TIMEOUT := 2.5
+const ATTEMPT_TIMEOUT := 4.0
 const RESOLVE_TIMEOUT_MS := 4000
 
 signal attempt(address: String, index: int, total: int)
@@ -98,9 +98,20 @@ func start_pairing() -> bool:
 		return true
 	var started := await _post_json("/pair/start", {"sid": _qr.sid, "client_device_id": _device,
 		"client_nonce": Marshalls.raw_to_base64(_nonce)}, 200, false)
+	var had_network_error := last_status == 0 or last_error == "unreachable"
+	if not bool(started.get("started", false)) and had_network_error:
+		await get_tree().create_timer(0.3).timeout
+		started = await _post_json("/pair/start", {"sid": _qr.sid, "client_device_id": _device,
+			"client_nonce": Marshalls.raw_to_base64(_nonce)}, 200, false)
 	_pair_started = bool(started.get("started", false))
 	if not _pair_started:
 		if last_status == 400:
+			if had_network_error:
+				# The first request may have reached the PC and set pending before
+				# its response was lost; the same device and nonce are registered.
+				_pair_started = true
+				last_error = ""
+				return true
 			last_error = "pair_started"
 		elif last_status == 403:
 			last_error = "expired"

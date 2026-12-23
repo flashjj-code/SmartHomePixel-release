@@ -624,9 +624,9 @@ func _client_debug() -> String:
 	if not is_instance_valid(capture) or capture._client == null:
 		return "client=null"
 	var client = capture._client
-	return "hosts=%s endpoints=%d tried=%s err=%s status=%d attempts=%d" % [
+	return "hosts=%s endpoints=%d tried=%s err=%s status=%d attempts=%d resp=%s" % [
 		str(client._host_candidates), client._endpoints.size(), str(client.last_addresses_tried),
-		str(client.last_error), int(client.last_status), int(client.last_attempts)]
+		str(client.last_error), int(client.last_status), int(client.last_attempts), str(client.last_response)]
 
 func _scan_image(name: String) -> void:
 	var path := ProjectSettings.globalize_path(FIX).path_join(name)

@@ -579,7 +579,7 @@ func run() -> void:
 		var frames_ticked := _tick_count
 		await frames(2)
 		log_line("multi_address configured=%s started=%s attempts=%d tried=%s elapsed_ms=%d frames_ticked=%d" % [str(configured), str(started), multi.last_attempts, JSON.stringify(multi.last_addresses_tried), elapsed, frames_ticked])
-		if not started or multi.last_attempts < 2 or MultiFirst(multi.last_addresses_tried, "192.168.250.250") == false or not multi.last_addresses_tried.has("127.0.0.1") or frames_ticked <= 0 or elapsed > 6000:
+		if not started or multi.last_attempts < 2 or MultiFirst(multi.last_addresses_tried, "192.168.250.250") == false or not multi.last_addresses_tried.has("127.0.0.1") or frames_ticked <= 0 or elapsed > 7000:
 			fail("Phase E: multiple address fallback failed")
 		else:
 			var paired_multi := await multi.pair(multi.pairing_code())
