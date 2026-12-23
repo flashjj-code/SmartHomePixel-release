@@ -7,16 +7,19 @@ import simd
 
 @available(iOS 16.0, *)
 @objc(SHRoomPlanBridge)
-public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessionDelegate {
+public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
     @objc public var event: ((String, NSArray) -> Void)?
 
     private struct Scan {
         let id: String
         let folder: URL
-        let capture: RoomCaptureSession
-        let recorder: FrameRecorder
+        // 模拟器替身没有会话和录像。
+        let view: UIView
+        let capture: RoomCaptureSession?
+        let recorder: FrameRecorder?
         let shared: Bool
         var closed = false
+        var walls = 0
         var finishing = false
         var lastYaw: Float?
         var yaw: Float = 0
@@ -26,8 +29,18 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
 
     private var home = ""
     private var ar: ARSession?
-    private var sharedCapture: RoomCaptureSession?
     private var active: Scan?
+    // 只从当前 ARSession 读帧，不设置它的 delegate，避免抢走 RoomPlan 自己的回调。
+    private var overlay: RoomScanOverlay?
+    private var ticker: CADisplayLink?
+    private var lastTimestamp: TimeInterval = 0
+    private var lastFrameAt: CFTimeInterval = 0
+    private var savedAt: CFTimeInterval = 0
+    private var startedAt: CFTimeInterval = 0
+    private var instructionHint = 0
+    private var hint = 0
+    private var diagnostics: [String: Any] = [:]
+    private static let diagnosticsKey = "smarthome.scan.diagnostics"
     private var rooms: [String: CapturedRoom] = [:]
     private var exports: [String: URL] = [:]
     private let work = DispatchQueue(label: "smarthome.room.geometry", qos: .utility)
@@ -41,7 +54,14 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
+    #if targetEnvironment(simulator)
+    private static let standIn = ProcessInfo.processInfo.environment["SMARTHOME_SCAN_STANDIN"] == "1"
+    #else
+    private static let standIn = false
+    #endif
+
     @objc public func checkCapability() -> NSDictionary {
+        if Self.standIn { return ["supported": true, "code": 0] }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             break
@@ -71,40 +91,58 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
             resetShared()
             home = homeID
         }
+        guard let window = Self.keyWindow() else { return 1005 }
         do {
             let folder = FileManager.default.temporaryDirectory
                 .appendingPathComponent("smarthome-room-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let recorder: FrameRecorder
-            do {
-                recorder = try FrameRecorder(url: folder.appendingPathComponent("room.mp4"))
-            } catch {
-                remove(folder)
-                return 1005
-            }
-            let capture: RoomCaptureSession
-            let shared: Bool
-            if #available(iOS 17.0, *), share {
-                if let existing = sharedCapture {
-                    capture = existing
-                } else {
-                    let session = ARSession()
-                    ar = session
-                    capture = RoomCaptureSession(arSession: session)
-                    sharedCapture = capture
-                }
-                shared = true
+            var scan: Scan
+            if Self.standIn {
+                #if targetEnvironment(simulator)
+                scan = Scan(id: room, folder: folder, view: RoomScanStandIn(frame: window.bounds),
+                            capture: nil, recorder: nil, shared: false)
+                #else
+                return 1001
+                #endif
             } else {
-                capture = RoomCaptureSession()
-                shared = false
+                let recorder: FrameRecorder
+                do {
+                    recorder = try FrameRecorder(url: folder.appendingPathComponent("room.mp4"))
+                } catch {
+                    remove(folder)
+                    return 1005
+                }
+                // 每间房一个新的 RoomCaptureView；iOS 17 起多个房间共用同一个 ARSession。
+                let view: RoomCaptureView
+                var shared = false
+                if #available(iOS 17.0, *), share {
+                    let session: ARSession
+                    if let existing = ar {
+                        session = existing
+                    } else {
+                        session = ARSession()
+                        // 苹果要求传给 RoomCaptureView 的 ARSession 已经在跑世界跟踪。
+                        session.run(ARWorldTrackingConfiguration())
+                        ar = session
+                    }
+                    view = RoomCaptureView(frame: window.bounds, arSession: session)
+                    shared = true
+                } else {
+                    view = RoomCaptureView(frame: window.bounds)
+                }
+                view.captureSession.delegate = self
+                scan = Scan(id: room, folder: folder, view: view, capture: view.captureSession,
+                            recorder: recorder, shared: shared)
             }
-            capture.delegate = self
-            capture.arSession.delegateQueue = .main
-            capture.arSession.delegate = self
-            active = Scan(id: room, folder: folder, capture: capture, recorder: recorder, shared: shared)
             rooms.removeValue(forKey: room)
             if let previous = exports.removeValue(forKey: room) { remove(previous) }
-            capture.run(configuration: RoomCaptureSession.Configuration())
+            active = scan
+            show(scan.view, in: window)
+            diagnostics = ["ios": UIDevice.current.systemVersion, "model": Self.machine(), "state": "正在拍摄",
+                "started": Self.clock(), "seconds": 0, "frames": 0, "updates": 0, "instructions": 0,
+                "walls": 0, "openings": 0, "tracking": "无", "last_error": "无"]
+            saveDiagnostics()
+            scan.capture?.run(configuration: RoomCaptureSession.Configuration())
             event?("scan_stage_changed", [room, 1, 0, 0, false])
             return 0
         } catch {
@@ -112,60 +150,180 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
         }
     }
 
+    private func show(_ camera: UIView, in window: UIWindow) {
+        hideOverlay()
+        let view = RoomScanOverlay(camera: camera)
+        view.frame = window.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.action = { [weak self] name in self?.event?("overlay_action", [name]) }
+        window.addSubview(view)
+        overlay = view
+        instructionHint = 0
+        hint = 0
+        lastTimestamp = 0
+        startedAt = CACurrentMediaTime()
+        lastFrameAt = startedAt
+        savedAt = startedAt
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .common)
+        ticker = link
+    }
+
+    private func hideOverlay() {
+        ticker?.invalidate()
+        ticker = nil
+        overlay?.removeFromSuperview()
+        overlay = nil
+    }
+
+    @objc private func tick() {
+        guard var scan = active, !scan.finishing, let capture = scan.capture else { return }
+        let now = CACurrentMediaTime()
+        var next = instructionHint
+        if let frame = capture.arSession.currentFrame, frame.timestamp != lastTimestamp {
+            lastTimestamp = frame.timestamp
+            lastFrameAt = now
+            count("frames")
+            scan.recorder?.submit(frame.capturedImage, timestamp: frame.timestamp)
+            let forward = frame.camera.transform.columns.2
+            let yaw = atan2(forward.x, forward.z)
+            if let previous = scan.lastYaw {
+                let step = yaw - previous
+                scan.yaw += atan2(sin(step), cos(step))
+                scan.minYaw = min(scan.minYaw, scan.yaw)
+                scan.maxYaw = max(scan.maxYaw, scan.yaw)
+            }
+            scan.lastYaw = yaw
+            active = scan
+            var tracking = "正常"
+            switch frame.camera.trackingState {
+            case .normal:
+                break
+            case .notAvailable:
+                tracking = "不可用"
+                next = 6
+            case .limited(let reason):
+                switch reason {
+                case .initializing: tracking = "初始化中"
+                case .relocalizing: tracking = "重新定位"; next = 6
+                case .excessiveMotion: tracking = "移动过快"; next = 3
+                case .insufficientFeatures: tracking = "特征不足"; next = 5
+                @unknown default: tracking = "受限"; next = 6
+                }
+            }
+            if next == 0 || next == 5, let light = frame.lightEstimate, light.ambientIntensity < 150 { next = 4 }
+            // 刚开始的几秒跟踪还没建立，不当作丢失。
+            if next == 6, now - startedAt < 4 { next = instructionHint }
+            diagnostics["tracking"] = tracking
+        } else if now - lastFrameAt > 4 {
+            next = 7
+        } else {
+            next = hint
+        }
+        setHint(next, room: scan.id)
+        if now - savedAt > 2 {
+            savedAt = now
+            saveDiagnostics()
+        }
+    }
+
+    private func setHint(_ value: Int, room: String) {
+        guard value != hint else { return }
+        hint = value
+        event?("scan_hint", [room, value])
+    }
+
+    @objc(setScanOverlay:message:primary:enabled:secondary:)
+    public func setScanOverlay(_ title: String, message: String, primary: String, enabled: Bool, secondary: String) {
+        overlay?.update(title: title, text: message, primaryText: primary, enabled: enabled, secondaryText: secondary)
+    }
+
+    @objc public func scanDiagnostics() -> NSDictionary {
+        if active != nil { saveDiagnostics() }
+        return (UserDefaults.standard.dictionary(forKey: Self.diagnosticsKey) ?? [
+            "ios": UIDevice.current.systemVersion, "model": Self.machine(), "state": "还没有拍摄过"]) as NSDictionary
+    }
+
+    private func count(_ key: String) {
+        diagnostics[key] = (diagnostics[key] as? Int ?? 0) + 1
+    }
+
+    private func saveDiagnostics() {
+        guard !diagnostics.isEmpty else { return }
+        diagnostics["seconds"] = Int(CACurrentMediaTime() - startedAt)
+        UserDefaults.standard.set(diagnostics, forKey: Self.diagnosticsKey)
+    }
+
+    private func record(state: String, error: String? = nil) {
+        guard !diagnostics.isEmpty else { return }
+        diagnostics["state"] = state
+        if let error { diagnostics["last_error"] = error }
+        saveDiagnostics()
+    }
+
     @objc public func pauseAndAbortRoom() -> Int {
-        guard let scan = active else { return 1003 }
-        active = nil
-        scan.capture.delegate = nil
-        scan.capture.stop()
-        resetShared()
-        scan.recorder.cancel()
-        remove(scan.folder)
-        event?("scan_interrupted", [scan.id, 1003])
+        guard active != nil else { return 1003 }
+        abort(code: 1003, state: "已暂停或中断")
         return 0
     }
 
+    private func abort(code: Int, state: String, error: String? = nil) {
+        guard let scan = active else { return }
+        record(state: state, error: error)
+        active = nil
+        scan.capture?.delegate = nil
+        scan.capture?.stop()
+        hideOverlay()
+        resetShared()
+        scan.recorder?.cancel()
+        remove(scan.folder)
+        event?("scan_interrupted", [scan.id, code])
+    }
+
     @objc public func finishRoomScan() -> NSDictionary {
-        guard var scan = active, scan.closed, !scan.finishing else { return ["code": 1003] }
+        guard var scan = active, scan.closed || scan.walls >= 2, !scan.finishing else { return ["code": 1003] }
         scan.finishing = true
         active = scan
-        if #available(iOS 17.0, *), scan.shared {
-            scan.capture.stop(pauseARSession: false)
-        } else {
-            scan.capture.stop()
+        record(state: "正在保存")
+        if let capture = scan.capture {
+            if #available(iOS 17.0, *), scan.shared {
+                capture.stop(pauseARSession: false)
+            } else {
+                capture.stop()
+            }
         }
+        hideOverlay()
+        #if targetEnvironment(simulator)
+        if scan.capture == nil { exportStandIn(scan) }
+        #endif
         return ["code": 0]
     }
 
     @objc private func handleBackground() {
         if active != nil {
-            _ = pauseAndAbortRoom()
+            abort(code: 1003, state: "切到后台或来电中断")
         } else {
             resetShared()
         }
     }
 
-    public func sessionWasInterrupted(_ session: ARSession) {
-        guard let scan = active, scan.capture.arSession === session else { return }
-        _ = pauseAndAbortRoom()
-    }
-
-    public func session(_ session: ARSession, didFailWithError error: Error) {
-        sessionWasInterrupted(session)
-    }
-
-    public func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard var scan = active, !scan.finishing, scan.capture.arSession === session else { return }
-        scan.recorder.submit(frame.capturedImage, timestamp: frame.timestamp)
-        let forward = frame.camera.transform.columns.2
-        let yaw = atan2(forward.x, forward.z)
-        if let previous = scan.lastYaw {
-            let step = yaw - previous
-            scan.yaw += atan2(sin(step), cos(step))
-            scan.minYaw = min(scan.minYaw, scan.yaw)
-            scan.maxYaw = max(scan.maxYaw, scan.yaw)
+    public func captureSession(_ session: RoomCaptureSession, didProvide instruction: RoomCaptureSession.Instruction) {
+        DispatchQueue.main.async { [weak self, weak session] in
+            guard let self, let session, let scan = self.active, scan.capture === session,
+                  !scan.finishing else { return }
+            self.count("instructions")
+            switch instruction {
+            case .moveCloseToWall: self.instructionHint = 1
+            case .moveAwayFromWall: self.instructionHint = 2
+            case .slowDown: self.instructionHint = 3
+            case .turnOnLight: self.instructionHint = 4
+            case .lowTexture: self.instructionHint = 5
+            case .normal: self.instructionHint = 0
+            @unknown default: self.instructionHint = 0
+            }
+            self.setHint(self.instructionHint, room: scan.id)
         }
-        scan.lastYaw = yaw
-        active = scan
     }
 
     public func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
@@ -177,7 +335,12 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
             let closed = Self.closureError(room.walls) <= 0.15 &&
                 (passageCount > 0 || scan.maxYaw - scan.minYaw >= 2 * .pi)
             scan.closed = closed
+            scan.walls = room.walls.count
             self.active = scan
+            self.count("updates")
+            self.diagnostics["walls"] = room.walls.count
+            self.diagnostics["openings"] = openings
+            self.saveDiagnostics()
             let stage = closed ? 3 : (room.walls.count >= 2 ? 2 : 1)
             self.event?("scan_stage_changed", [scan.id, stage, room.walls.count, openings, closed])
         }
@@ -185,20 +348,37 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
 
     public func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
         DispatchQueue.main.async { [weak self, weak session] in
-            guard let self, let session, let scan = self.active, scan.capture === session else { return }
-            if error != nil || !scan.finishing {
-                _ = self.pauseAndAbortRoom()
+            guard let self, let session, let scan = self.active, scan.capture === session,
+                  let recorder = scan.recorder else { return }
+            if let error {
+                var code = 1104
+                switch error as? RoomCaptureSession.CaptureError {
+                case .deviceTooHot?: code = 1101
+                case .exceedSceneSizeLimit?: code = 1102
+                case .worldTrackingFailure?: code = 1103
+                default: break
+                }
+                let detail = error as NSError
+                self.abort(code: code, state: "会话出错", error: "\(detail.domain) \(detail.code)")
+                return
+            }
+            if !scan.finishing {
+                self.abort(code: 1104, state: "会话意外结束", error: "会话意外结束")
                 return
             }
             let finishVideo = { (success: Bool) in
                 guard success else {
-                    DispatchQueue.main.async { [weak self] in self?.fail(scan, code: 1005) }
+                    DispatchQueue.main.async { [weak self] in self?.fail(scan, code: 1005, detail: "录像写入失败") }
                     return
                 }
                 self.work.async {
                     Task {
                         do {
                             let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
+                            guard !room.walls.isEmpty else {
+                                DispatchQueue.main.async { [weak self] in self?.fail(scan, code: 1105, detail: "结果里没有墙") }
+                                return
+                            }
                             let path = scan.folder.appendingPathComponent("room.json")
                             try Self.write(Self.geometry(id: scan.id, room: room), to: path)
                             DispatchQueue.main.async {
@@ -207,20 +387,106 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
                                     return
                                 }
                                 self.active = nil
+                                self.record(state: "已保存")
                                 if scan.shared { self.rooms[scan.id] = room }
                                 self.exports[scan.id] = scan.folder
                                 self.event?("room_exported", [scan.id, path.path,
                                     scan.folder.appendingPathComponent("room.mp4").path])
                             }
                         } catch {
-                            DispatchQueue.main.async { [weak self] in self?.fail(scan, code: 1003) }
+                            let detail = error as NSError
+                            DispatchQueue.main.async { [weak self] in
+                                self?.fail(scan, code: 1104, detail: "生成结果失败 \(detail.domain) \(detail.code)")
+                            }
                         }
                     }
                 }
             }
-            scan.recorder.finish(finishVideo)
+            recorder.finish(finishVideo)
         }
     }
+
+    /// 只给模拟器验收用：驱动替身，并报告按钮是否真的在最上层。真机版本什么都不做。
+    @objc(debugScan:value:)
+    public func debugScan(_ command: String, value: Int) -> NSDictionary {
+        #if targetEnvironment(simulator)
+        guard Self.standIn else { return [:] }
+        if var scan = active, let camera = scan.view as? RoomScanStandIn {
+            switch command {
+            case "walls", "closed":
+                scan.walls = value
+                scan.closed = command == "closed"
+                active = scan
+                camera.walls = value
+                count("updates")
+                diagnostics["walls"] = value
+                event?("scan_stage_changed", [scan.id, scan.closed ? 3 : 2, value, 0, scan.closed])
+            case "hint":
+                setHint(value, room: scan.id)
+            case "background":
+                handleBackground()
+            case "error":
+                abort(code: value, state: "会话出错", error: "替身错误 \(value)")
+            default:
+                break
+            }
+        }
+        if command.hasPrefix("tap_"), let view = overlay {
+            view.layoutIfNeeded()
+            let button = command == "tap_primary" ? view.primary : view.secondary
+            let hit = isOnTop(button)
+            if hit && button.isEnabled { button.sendActions(for: .touchUpInside) }
+            return ["hit": hit]
+        }
+        guard let view = overlay, let window = view.window else {
+            return ["overlay": false, "scanning": active != nil, "ticking": ticker != nil]
+        }
+        view.layoutIfNeeded()
+        let safe = window.bounds.inset(by: window.safeAreaInsets)
+        func describe(_ button: UIButton) -> [String: Any] {
+            ["title": button.title(for: .normal) ?? "", "enabled": button.isEnabled, "hit": isOnTop(button),
+             "safe": safe.contains(button.convert(button.bounds, to: window)),
+             "height": Int(button.bounds.height)]
+        }
+        return ["overlay": true, "scanning": active != nil, "ticking": ticker != nil,
+            "camera": String(describing: type(of: view.camera)),
+            "full": view.camera.bounds.size == window.bounds.size,
+            "overlays": window.subviews.filter { $0 is RoomScanOverlay }.count,
+            "message": view.message.text ?? "", "panel_safe": safe.contains(view.panel.frame),
+            "landscape": window.bounds.width > window.bounds.height,
+            "primary": describe(view.primary), "secondary": describe(view.secondary)]
+        #else
+        return [:]
+        #endif
+    }
+
+    #if targetEnvironment(simulator)
+    private func isOnTop(_ button: UIButton) -> Bool {
+        guard let window = button.window else { return false }
+        let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: window)
+        // 禁用的按钮不参与命中测试，这里只验证遮挡关系。
+        let enabled = button.isEnabled
+        button.isEnabled = true
+        defer { button.isEnabled = enabled }
+        return window.hitTest(point, with: nil) === button
+    }
+
+    private func exportStandIn(_ scan: Scan) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard self.active?.folder == scan.folder else { return }
+            let walls = [[0, 0, 350, 0], [350, 0, 350, 200], [350, 200, 0, 200], [0, 200, 0, 0]]
+                .prefix(max(1, scan.walls)).map { ["a": [$0[0], $0[1]], "b": [$0[2], $0[3]]] }
+            let path = scan.folder.appendingPathComponent("room.json")
+            let video = scan.folder.appendingPathComponent("room.mp4")
+            try? Self.write(["room_id": scan.id, "unit": "cm", "walls": Array(walls)], to: path)
+            try? Data([0, 0, 0, 24, 102, 116, 121, 112, 109, 112, 52, 50]).write(to: video)
+            self.active = nil
+            self.record(state: "已保存")
+            self.exports[scan.id] = scan.folder
+            self.event?("room_exported", [scan.id, path.path, video.path])
+        }
+    }
+    #endif
 
     @objc(buildMergedStructure:)
     public func buildMergedStructure(_ roomIDs: [String]) -> NSDictionary {
@@ -271,13 +537,13 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
     private func resetShared() {
         ar?.pause()
         ar = nil
-        sharedCapture = nil
         rooms.removeAll()
     }
 
-    private func fail(_ scan: Scan, code: Int) {
+    private func fail(_ scan: Scan, code: Int, detail: String) {
         remove(scan.folder)
         guard active?.folder == scan.folder else { return }
+        record(state: "保存失败", error: detail)
         active = nil
         resetShared()
         event?("scan_interrupted", [scan.id, code])
@@ -334,6 +600,23 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate, ARSessi
     private static func write(_ geometry: [String: Any], to url: URL) throws {
         let json = try JSONSerialization.data(withJSONObject: geometry, options: [.sortedKeys])
         try json.write(to: url, options: .atomic)
+    }
+
+    private static func keyWindow() -> UIWindow? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+        return windows.first(where: { $0.isKeyWindow }) ?? windows.first
+    }
+
+    private static func machine() -> String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+
+    private static func clock() -> String {
+        let format = DateFormatter()
+        format.dateFormat = "MM-dd HH:mm"
+        return format.string(from: Date())
     }
 
     private static func safeID(_ value: String) -> Bool {

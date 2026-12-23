@@ -411,16 +411,18 @@ func _request(method: int, path: String, body: PackedByteArray, status: int, sig
 	if _endpoints.is_empty():
 		last_error = "unreachable"
 		return {}
+	# 请求途中别处可能 reset_endpoints()，本次请求用自己的副本。
+	var endpoints := _endpoints.duplicate()
 	var order: Array[int] = []
-	if _active_index >= 0 and _active_index < _endpoints.size():
+	if _active_index >= 0 and _active_index < endpoints.size():
 		order.append(_active_index)
-	for i in range(_endpoints.size()):
+	for i in range(endpoints.size()):
 		if i != _active_index:
 			order.append(i)
 	var total := order.size()
 	for step in range(total):
 		var idx: int = order[step]
-		var endpoint: Dictionary = _endpoints[idx]
+		var endpoint: Dictionary = endpoints[idx]
 		var headers := PackedStringArray(["Content-Type: application/octet-stream"])
 		if signed:
 			var timestamp := str(int(Time.get_unix_time_from_system()))

@@ -10,7 +10,7 @@ PLUGIN = ROOT / "ios/plugins/SmartHomeNative"
 EXPORT = ROOT / "app/ios/plugins/SmartHomeNative/SmartHomeNative.gdip"
 METHODS = {
     "RoomPlanBridge": ("check_capability", "start_room_scan", "pause_and_abort_room",
-                       "finish_room_scan", "build_merged_structure"),
+                       "finish_room_scan", "build_merged_structure", "set_scan_overlay", "get_diagnostics"),
     "KeychainBridge": ("set_secret", "get_secret", "delete_secret"),
     "BonjourBridge": ("start_browse", "stop_browse", "resolve_peer"),
     "QRScannerBridge": ("start_scan", "stop_scan", "scan_image"),
@@ -51,6 +51,8 @@ def verify():
     room = (PLUGIN / "RoomPlanBridge.swift").read_text(encoding="utf-8")
     writer = (PLUGIN / "FrameRecorder.swift").read_text(encoding="utf-8")
     assert "frame.capturedImage" in room and "StructureBuilder" in room
+    assert "RoomCaptureView(frame:" in room and "didProvide instruction" in room
+    assert "arSession.delegate" not in room, "replacing the ARSession delegate can starve RoomPlan"
     assert "AVAssetWriterInputPixelBufferAdaptor" in writer and "AVCaptureSession" not in room + writer
     print("PASS: .gdip placement, iOS permissions, linkage symbols and three Swift bridge source contracts")
 

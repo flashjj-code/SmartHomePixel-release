@@ -80,8 +80,9 @@ func update_scan(wall_count: int, opening_count: int, is_closed: bool) -> void:
 	openings = opening_count
 	closed = is_closed
 
-func start_export() -> bool:
-	if stage != Stage.SCANNING or not closed:
+# 轮廓没闭合时，只有用户确认过且至少认出 2 面墙才能结束。
+func start_export(confirmed_open := false) -> bool:
+	if stage != Stage.SCANNING or not (closed or (confirmed_open and walls >= 2)):
 		return false
 	stage = Stage.EXPORTING
 	return true

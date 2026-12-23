@@ -26,6 +26,12 @@ var _margin: MarginContainer
 var _scroll: ScrollContainer
 var _status: Label
 var _complete: Button
+var _secondary: Button
+var _hint := 0
+var _scan_started_ms := 0
+var _stuck := false
+var _confirm_open := false
+var _open_outline := false
 var _progress_label: Label
 var _config := {}
 var _notice := ""
@@ -49,6 +55,14 @@ var _drag_tracking := false
 var _drag_active := false
 var _drag_total := 0.0
 const DRAG_THRESHOLD := 10.0
+const STUCK_MS := 25000
+# 序号与 RoomPlanBridge.swift 的 Hint 一致。
+const HINTS := ["", "离墙太远了，请走近一点", "离墙太近了，请退后一点", "走得太快了，请放慢",
+	"光线太暗，请开灯或拉开窗帘", "这里看不清特征，请对准墙角、门框或家具",
+	"手机跟丢了位置，请回到刚扫过的墙角停一下", "相机画面停住了，请点「暂停」后重新拍这个房间"]
+const INTERRUPTIONS := {1005: "录像保存失败，请继续采集。", 1101: "手机太热了，已停止拍摄。凉一会儿再继续采集。",
+	1102: "扫描范围超过上限，已停止。请只拍一个房间。", 1103: "手机跟丢了位置，拍摄已停止。请开灯后继续采集。",
+	1104: "拍摄会话出错，已停止。请继续采集；反复出现请截图「诊断」页。", 1105: "没有认出墙，这次没保存。请开灯、离墙 1–3 米再拍。"}
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -164,6 +178,10 @@ func _connect_bridge() -> void:
 		_bridge.room_exported.connect(_room_exported)
 		if _bridge.has_signal("capability_changed"):
 			_bridge.capability_changed.connect(_capability_changed)
+		if _bridge.has_signal("overlay_action"):
+			_bridge.overlay_action.connect(_overlay_action)
+		if _bridge.has_signal("scan_hint"):
+			_bridge.scan_hint.connect(_scan_hint)
 
 func _disconnect_bridge() -> void:
 	if _bridge.scan_stage_changed.is_connected(_scan_stage):
@@ -172,6 +190,10 @@ func _disconnect_bridge() -> void:
 		_bridge.room_exported.disconnect(_room_exported)
 		if _bridge.has_signal("capability_changed"):
 			_bridge.capability_changed.disconnect(_capability_changed)
+		if _bridge.has_signal("overlay_action"):
+			_bridge.overlay_action.disconnect(_overlay_action)
+		if _bridge.has_signal("scan_hint"):
+			_bridge.scan_hint.disconnect(_scan_hint)
 
 func _capability_changed(_code: int) -> void:
 	if _checking:
@@ -818,12 +840,14 @@ func _render() -> void:
 					_button("拍摄" if progress == "未拍" else "继续采集", _start.bind(id), true, row)
 			if _bridge:
 				_button("连接电脑", func(): _start_scan_flow(true))
+			if _bridge and _bridge.has_method("get_diagnostics"):
+				_button("诊断", _show_diagnostics)
 		State.Stage.SCANNING:
 			_layout(state.rooms[state.room_id])
 			_page = "scanning"
 			_status = _label("")
-			_complete = _button("完成", _finish, true)
-			_button("暂停", _pause)
+			_complete = _button("完成", _primary_action, true)
+			_secondary = _button("暂停", _secondary_action)
 			_refresh_scan()
 		State.Stage.EXPORTING:
 			_layout(state.rooms[state.room_id], "正在保存房间")
@@ -832,7 +856,10 @@ func _render() -> void:
 			_layout(state.rooms[state.room_id], "正在上传到电脑")
 			_page = "uploading"
 		State.Stage.PREVIEW_CONFIRM:
-			_layout(state.rooms[state.room_id], _notice)
+			var message := _notice
+			if _open_outline:
+				message = "这个房间的轮廓没有围成一圈，电脑上可能要求补拍。预览缺墙就点「补拍」。"
+			_layout(state.rooms[state.room_id], message)
 			_page = "preview"
 			var preview := Preview.new()
 			preview.custom_minimum_size.y = 180
@@ -856,9 +883,17 @@ func _start(id: String) -> void:
 		_render()
 		return
 	_notice = ""
+	_hint = 0
+	_stuck = false
+	_confirm_open = false
+	_open_outline = false
+	_scan_started_ms = Time.get_ticks_msec()
 	_render()
 	if _bridge.start_room_scan(state.home_id, id, true) != 0:
 		_scan_interrupted(id, 1003)
+	elif state.stage == State.Stage.SCANNING:
+		# 原生叠层在开始拍摄时才建立，这里补发一次文字。
+		_refresh_scan()
 
 func _pause() -> void:
 	state.interrupt()
@@ -871,28 +906,95 @@ func _scan_stage(id: String, _code: int, walls: int, openings: int, closed: bool
 		_refresh_scan()
 
 func _refresh_scan() -> void:
-	_complete.disabled = not state.closed
+	var message := "正在识别墙面，请环绕房间慢慢走一圈"
 	if state.closed:
-		_status.text = "房间轮廓已闭合，可以点击「完成」"
-	elif state.walls < 2:
-		_status.text = "正在识别墙面，请环绕房间慢慢走一圈"
+		message = "房间轮廓已闭合，可以点击「完成」"
+	elif state.walls >= 2:
+		message = "已识别 %d 面墙、%d 处门窗，请继续扫完剩余角落" % [state.walls, state.openings]
+	elif _stuck:
+		message = "一直没认出墙：开灯，离墙 1–3 米，对着墙和地面交界慢慢移动；还不行就点「暂停」返回重拍"
+	if _hint > 0 and _hint < HINTS.size():
+		message = HINTS[_hint] + ("\n" + message if _stuck else "")
+	var primary := "完成"
+	var secondary := "暂停"
+	if _confirm_open:
+		message = "轮廓还没围成一圈（已识别 %d 面墙）。被家具挡住或门开着时可以直接结束，但电脑上可能要求补拍。" % state.walls
+		primary = "仍然完成"
+		secondary = "继续扫"
+	var enabled := state.closed or state.walls >= 2
+	_status.text = message
+	_complete.text = primary
+	_complete.disabled = not enabled
+	_secondary.text = secondary
+	if _bridge.has_method("set_scan_overlay"):
+		_bridge.set_scan_overlay(state.rooms[state.room_id], message, primary, enabled, secondary)
+
+func _process(_delta: float) -> void:
+	if state.stage == State.Stage.SCANNING and not _stuck and state.walls < 2 \
+			and Time.get_ticks_msec() - _scan_started_ms >= STUCK_MS:
+		_stuck = true
+		_refresh_scan()
+
+func _scan_hint(id: String, hint: int) -> void:
+	if id == state.room_id and state.stage == State.Stage.SCANNING:
+		_hint = hint
+		_refresh_scan()
+
+func _overlay_action(action: String) -> void:
+	if state.stage != State.Stage.SCANNING:
+		return
+	if action == "primary":
+		_primary_action()
 	else:
-		_status.text = "已识别 %d 面墙、%d 处门窗，请继续扫完剩余角落" % [state.walls, state.openings]
+		_secondary_action()
+
+func _primary_action() -> void:
+	if state.closed or _confirm_open:
+		_finish()
+	elif state.walls >= 2:
+		_confirm_open = true
+		_refresh_scan()
+
+func _secondary_action() -> void:
+	if _confirm_open:
+		_confirm_open = false
+		_refresh_scan()
+	else:
+		_pause()
 
 func _scan_interrupted(id: String, code: int) -> void:
 	if id != state.room_id or state.stage not in [State.Stage.SCANNING, State.Stage.EXPORTING]:
 		return
-	_notice = "录像保存失败，请继续采集。" if code == 1005 else "拍摄已中断，请继续采集。"
+	_notice = INTERRUPTIONS.get(code, "拍摄已中断，请继续采集。")
 	state.interrupt()
 	_render()
 
 func _finish() -> void:
-	if not state.start_export():
+	_open_outline = not state.closed
+	if not state.start_export(_confirm_open):
 		return
+	_confirm_open = false
 	_render()
 	var result: Dictionary = _bridge.finish_room_scan()
 	if result.get("code") != 0:
 		_scan_interrupted(state.room_id, int(result.get("code", 1003)))
+
+func _show_diagnostics() -> void:
+	var data: Dictionary = _bridge.get_diagnostics()
+	var names := {"ios": "iOS", "model": "机型", "state": "最近会话", "started": "开始时间", "seconds": "持续秒数",
+		"frames": "相机帧", "updates": "房间更新回调", "instructions": "提示回调", "walls": "墙", "openings": "门窗",
+		"tracking": "跟踪状态", "last_error": "最近错误"}
+	var lines := PackedStringArray(["应用版本：" + str(ProjectSettings.get_setting("application/config/version"))])
+	for key in names:
+		if data.has(key):
+			var value: Variant = data[key]
+			if value is float:
+				value = int(value)
+			lines.append("%s：%s" % [names[key], str(value)])
+	_layout("拍摄诊断", "出问题时请把这一页截图发给我们（不含个人信息和地址）。\n\n" + "\n".join(lines))
+	_page = "diagnostics"
+	_scroll_top()
+	_button("返回", _render, true)
 
 func _room_exported(id: String, json_path: String, video_path: String) -> void:
 	if state.stage != State.Stage.EXPORTING or id != state.room_id:

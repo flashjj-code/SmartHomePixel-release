@@ -14,7 +14,7 @@ esac
 export_dir="$repo/app/ios/plugins/SmartHomeNative"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-swift_sources=("$here/KeychainBridge.swift" "$here/BonjourBridge.swift" "$here/FrameRecorder.swift" "$here/RoomPlanBridge.swift" "$here/QRScannerBridge.swift")
+swift_sources=("$here/KeychainBridge.swift" "$here/BonjourBridge.swift" "$here/FrameRecorder.swift" "$here/RoomPlanBridge.swift" "$here/RoomScanOverlay.swift" "$here/QRScannerBridge.swift")
 
 build_slice() {
     local sdk="$1" target="$2"

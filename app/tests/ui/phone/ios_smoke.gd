@@ -5,6 +5,10 @@ const FIX := "user://ui-fixture"
 const ROOT := "user://capture_queue"
 const SETTINGS := "user://capture_connection.json"
 
+class UploadStub extends Node:
+	func upload(_home: String, _id: String, _package: Dictionary) -> Dictionary:
+		return {"stored": true, "preview": {"walls": [[0, 0, 350, 0], [350, 0, 350, 200]]}}
+
 class StubClient extends Node:
 	func fetch_homes() -> Dictionary:
 		return {"h1": 1, "h2": 1}
@@ -126,7 +130,137 @@ func _run() -> void:
 	if mode == "restore_offline":
 		await _run_restore_offline()
 		return
+	if mode == "scan":
+		await _run_scan()
+		return
 	await _run_walkthrough()
+
+# 原生桥接和叠层是真的，只有相机画面是仅模拟器编译的替身。
+func _scan_state() -> Dictionary:
+	await _frames(6)
+	return capture._bridge.debug_scan("state", 0)
+
+func _drive(command: String, value := 0) -> Dictionary:
+	var result: Dictionary = capture._bridge.debug_scan(command, value)
+	await _frames(6)
+	return result
+
+func _expect(ok: bool, key: String, detail: Variant = "") -> void:
+	_log("detail_" + key + "=" + str(detail))
+	if ok:
+		_log(key + "=true")
+	else:
+		_fail(key + " " + str(detail))
+
+# 原生视图不在 Godot 画布里，请工作流用 simctl 截整屏。
+func _native_shot(name: String) -> void:
+	await get_tree().create_timer(0.6).timeout
+	var marker := ProjectSettings.globalize_path(OUT).path_join("need_shot_" + _prefix + name)
+	FileAccess.open(marker, FileAccess.WRITE).close()
+	_expect(await _wait_until(func(): return not FileAccess.file_exists(marker), 20000), "ok_shot_" + name)
+
+func _overlay_ok(s: Dictionary) -> bool:
+	return s.get("overlay", false) and s.get("camera", "") == "RoomScanStandIn" and s.get("full", false) \
+		and int(s.get("overlays", 0)) == 1 and s.get("panel_safe", false) \
+		and s.primary.hit and s.primary.safe and s.secondary.hit and s.secondary.safe \
+		and int(s.primary.height) >= 44 and int(s.secondary.height) >= 44
+
+func _overlay_gone(s: Dictionary) -> bool:
+	return not s.get("overlay", true) and not s.get("scanning", true) and not s.get("ticking", true)
+
+func _begin_scan(id: String) -> void:
+	capture._start(id)
+	await _frames(6)
+
+func _run_scan() -> void:
+	var sync := UploadStub.new()
+	capture.add_child(sync)
+	var rooms := {"bed": "卧室", "living": "客厅", "study": "书房"}
+	capture.enter({"home_id": "scan-" + str(randi()), "rooms": rooms}, capture._bridge, sync)
+	await _frames(4)
+	_expect(find_button("拍摄") != null, "ok_scan_room_list", _visible_text())
+	await tap(find_button("拍摄"))
+	var s := await _scan_state()
+	_expect(_overlay_ok(s) and not s.primary.enabled and s.secondary.title == "暂停", "ok_overlay_shown", s)
+	await _native_shot("18-scan-start.png")
+	var messages := {}
+	for hint in range(1, 8):
+		await _drive("hint", hint)
+		s = await _scan_state()
+		messages[s.get("message", "")] = true
+		if hint == 4:
+			await _native_shot("19-scan-hint-light.png")
+	_expect(messages.size() == 7, "ok_hints_switch", messages.keys())
+	await _drive("hint", 0)
+	capture._scan_started_ms -= 60000
+	s = await _scan_state()
+	_expect("一直没认出墙" in s.get("message", ""), "ok_stuck_advice", s.get("message"))
+	await _native_shot("20-scan-no-wall.png")
+	await _drive("walls", 3)
+	s = await _scan_state()
+	_expect("3 面墙" in s.message and s.primary.enabled and _overlay_ok(s), "ok_walls_grow", s)
+	await _native_shot("21-scan-walls.png")
+	var tapped := await _drive("tap_primary")
+	s = await _scan_state()
+	_expect(tapped.hit and s.primary.title == "仍然完成" and s.secondary.title == "继续扫", "ok_confirm_open_outline", s)
+	await _native_shot("22-scan-confirm.png")
+	await _drive("tap_secondary")
+	s = await _scan_state()
+	_expect(s.primary.title == "完成" and s.scanning, "ok_continue_scanning", s)
+	_expect(await _rotate(true), "ok_scan_rotate")
+	s = await _scan_state()
+	_expect(_overlay_ok(s) and s.landscape, "ok_overlay_landscape", s)
+	await _native_shot("23-scan-landscape.png")
+	await _rotate(false)
+	s = await _scan_state()
+	_expect(_overlay_ok(s) and not s.landscape, "ok_overlay_portrait_again", s)
+	await _drive("tap_secondary")
+	s = await _scan_state()
+	_expect(_overlay_gone(s) and find_label("房间清单") != null, "ok_pause_closes", s)
+	await _begin_scan("bed")
+	s = await _scan_state()
+	_expect(_overlay_ok(s), "ok_reopen_after_pause", s)
+	await _drive("background")
+	s = await _scan_state()
+	_expect(_overlay_gone(s) and find_label("房间清单") != null, "ok_background_closes", s)
+	await _begin_scan("bed")
+	await _drive("error", 1101)
+	s = await _scan_state()
+	_expect(_overlay_gone(s) and find_label_contains("太热") != null, "ok_session_error", s)
+	await shot("24-scan-error-list.png", "scan_error")
+	await _begin_scan("bed")
+	await _drive("closed", 4)
+	await _drive("tap_primary")
+	_expect(await _wait_until(func(): return find_button("这个房间拍好了") != null, 6000), "ok_finish_preview", _visible_text())
+	_expect(_overlay_gone(await _scan_state()), "ok_finish_closes")
+	await _begin_scan("bed")
+	s = await _scan_state()
+	_expect(_overlay_ok(s), "ok_retake_reopens", s)
+	await _drive("closed", 4)
+	await _drive("tap_primary")
+	await _wait_until(func(): return find_button("这个房间拍好了") != null, 6000)
+	await tap(find_button("这个房间拍好了"))
+	await _frames(4)
+	await _begin_scan("living")
+	s = await _scan_state()
+	_expect(_overlay_ok(s) and "客厅" in s.message, "ok_second_room", s)
+	await _drive("walls", 2)
+	await _drive("tap_primary")
+	await _drive("tap_primary")
+	_expect(await _wait_until(func(): return find_label_contains("没有围成一圈") != null, 6000), "ok_open_outline_finish", _visible_text())
+	await shot("25-scan-open-preview.png", "scan_open_preview")
+	await tap(find_button("这个房间拍好了"))
+	_expect(await _wait_until(func(): return find_button("诊断") != null, 6000), "ok_diag_entry", _visible_text())
+	var scroll: ScrollContainer = capture._scroll
+	scroll.scroll_vertical = int(scroll.get_v_scroll_bar().max_value)
+	await _frames(3)
+	await tap(find_button("诊断"))
+	await _frames(4)
+	var text := _visible_text()
+	_expect("iOS：" in text and "机型：" in text and "墙：2" in text and "scan-" not in text, "ok_diagnostics", text)
+	check_safe("diagnostics")
+	await shot("26-diagnostics.png", "diagnostics")
+	finish()
 
 func _run_unsupported() -> void:
 	if find_label_contains("没有激光雷达") == null:

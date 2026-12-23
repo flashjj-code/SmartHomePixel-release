@@ -47,6 +47,11 @@ protected:
 		ClassDB::bind_method(D_METHOD("pause_and_abort_room"), &RoomPlanBridge::pause_and_abort_room);
 		ClassDB::bind_method(D_METHOD("finish_room_scan"), &RoomPlanBridge::finish_room_scan);
 		ClassDB::bind_method(D_METHOD("build_merged_structure", "room_ids"), &RoomPlanBridge::build_merged_structure);
+		ClassDB::bind_method(D_METHOD("set_scan_overlay", "title", "message", "primary", "enabled", "secondary"), &RoomPlanBridge::set_scan_overlay);
+		ClassDB::bind_method(D_METHOD("get_diagnostics"), &RoomPlanBridge::get_diagnostics);
+		ClassDB::bind_method(D_METHOD("debug_scan", "command", "value"), &RoomPlanBridge::debug_scan);
+		ADD_SIGNAL(MethodInfo("overlay_action", PropertyInfo(Variant::STRING, "action")));
+		ADD_SIGNAL(MethodInfo("scan_hint", PropertyInfo(Variant::STRING, "room_id"), PropertyInfo(Variant::INT, "hint")));
 		ADD_SIGNAL(MethodInfo("scan_stage_changed", PropertyInfo(Variant::STRING, "room_id"),
 				PropertyInfo(Variant::INT, "stage_code"), PropertyInfo(Variant::INT, "wall_count"),
 				PropertyInfo(Variant::INT, "opening_count"), PropertyInfo(Variant::BOOL, "closed")));
@@ -69,7 +74,9 @@ public:
 					Array args = godot_value(payload);
 					if (name == "scan_stage_changed") {
 						this->emit_signal(name, args[0], (int)args[1], (int)args[2], (int)args[3], args[4]);
-					} else if (name == "scan_interrupted") {
+					} else if (name == "overlay_action") {
+						this->emit_signal(name, args[0]);
+					} else if (name == "scan_interrupted" || name == "scan_hint") {
 						this->emit_signal(name, args[0], (int)args[1]);
 					} else if (name == "room_exported") {
 						this->emit_signal(name, args[0], args[1], args[2]);
@@ -127,6 +134,30 @@ public:
 			return godot_value(result);
 		}
 		return unavailable();
+	}
+
+	void set_scan_overlay(const String &title, const String &message, const String &primary, bool enabled, const String &secondary) {
+		if (@available(iOS 16.0, *)) {
+			on_main(^{ [this->bridge setScanOverlay:ns_string(title) message:ns_string(message) primary:ns_string(primary) enabled:enabled secondary:ns_string(secondary)]; });
+		}
+	}
+
+	Dictionary get_diagnostics() {
+		if (@available(iOS 16.0, *)) {
+			__block NSDictionary *result;
+			on_main(^{ result = [this->bridge scanDiagnostics]; });
+			return godot_value(result);
+		}
+		return Dictionary();
+	}
+
+	Dictionary debug_scan(const String &command, int value) {
+		if (@available(iOS 16.0, *)) {
+			__block NSDictionary *result;
+			on_main(^{ result = [this->bridge debugScan:ns_string(command) value:value]; });
+			return godot_value(result);
+		}
+		return Dictionary();
 	}
 
 	Dictionary build_merged_structure(const Array &room_ids) {

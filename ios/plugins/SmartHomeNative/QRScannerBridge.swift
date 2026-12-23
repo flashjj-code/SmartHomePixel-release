@@ -46,6 +46,25 @@ final class QRScannerViewController: UIViewController {
         view.addSubview(cancelButton)
     }
 
+    // 左右横屏直接互翻时尺寸不变，不会触发重新布局，这里单独补一次方向。
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        NotificationCenter.default.addObserver(self, selector: #selector(deviceRotated),
+            name: UIDevice.orientationDidChangeNotification, object: nil)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    }
+
+    @objc private func deviceRotated() {
+        // 等界面方向跟上设备方向后再取。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.applyPreviewOrientation() }
+    }
+
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .all }
 
     override func viewDidLayoutSubviews() {

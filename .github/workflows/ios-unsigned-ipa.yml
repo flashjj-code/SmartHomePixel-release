@@ -90,6 +90,8 @@ jobs:
           grep -q '^PASS: phone entry font/layout/touch checks' "$RUNNER_TEMP/phone-entry-check.log"
           "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/stale_session_check.gd 2>&1 | tee "$RUNNER_TEMP/stale-session-check.log"
           grep -q '^STALE_SESSION: PASS' "$RUNNER_TEMP/stale-session-check.log"
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/scan_overlay_check.gd 2>&1 | tee "$RUNNER_TEMP/scan-overlay-check.log"
+          grep -q '^SCAN_OVERLAY: PASS' "$RUNNER_TEMP/scan-overlay-check.log"
       - id: sim_engine
         name: Build arm64 simulator engine
         timeout-minutes: 25
@@ -194,6 +196,7 @@ jobs:
             local prefix="$5"
             local supported="${6:-}"
             local keychain="${7:-}"
+            local standin="${8:-}"
             echo "[smoke] starting $tag mode=$mode"
             xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
             sleep 1
@@ -204,6 +207,7 @@ jobs:
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_PREFIX="$prefix" \
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_SUPPORTED="$supported" \
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_KEYCHAIN="$keychain" \
+            SIMCTL_CHILD_SMARTHOME_SCAN_STANDIN="$standin" \
               xcrun simctl launch --console-pty "$udid" com.example.smarthomepixel > "$log" 2>&1 &
             local launcher=$!
             local container
@@ -213,6 +217,11 @@ jobs:
             for poll in $(seq 1 480); do
               if [ -f "$report" ]; then break; fi
               serve_qr "$user_dir/ui-fixture"
+              for marker in "$user_dir/ui-smoke"/need_shot_*; do
+                [ -f "$marker" ] || continue
+                xcrun simctl io "$udid" screenshot "$smoke_dir/${marker##*/need_shot_}"
+                rm -f "$marker"
+              done
               if ! kill -0 "$launcher" 2>/dev/null; then
                 echo "app exited before writing report ($tag)" >&2
                 cat "$log" >&2 || true
@@ -369,6 +378,15 @@ jobs:
           grep -q '^capability_code=1001$' "$U"
           grep -q '^ok_unsupported_message=true$' "$U"
           test -f "$smoke_dir/13pro-17-unsupported.png"
+          rm -f "$user_dir/capture_connection.json"
+          run_smoke "$udid13" "13pro-scan" "scan" "" "13pro-" "" "" "1"
+          SC="$smoke_dir/report-13pro-scan.txt"
+          for key in ok_overlay_shown ok_hints_switch ok_stuck_advice ok_walls_grow ok_confirm_open_outline ok_continue_scanning ok_overlay_landscape ok_overlay_portrait_again ok_pause_closes ok_reopen_after_pause ok_background_closes ok_session_error ok_finish_preview ok_finish_closes ok_retake_reopens ok_second_room ok_open_outline_finish ok_diagnostics; do
+            grep -q "^$key=true$" "$SC"
+          done
+          for f in 18-scan-start 19-scan-hint-light 20-scan-no-wall 21-scan-walls 22-scan-confirm 23-scan-landscape 24-scan-error-list 25-scan-open-preview 26-diagnostics; do
+            test -s "$smoke_dir/13pro-$f.png"
+          done
           rm -f "$user_dir/capture_connection.json" "$user_dir/smoke_keychain.json"
           rm -rf "$user_dir/capture_queue"
           touch "$pc_dir/restore/trigger"
@@ -417,7 +435,7 @@ jobs:
           info="$app/Info.plist"
           plutil -lint "$info"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.5"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.6"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
           plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
@@ -430,26 +448,30 @@ jobs:
           for entry in 'ui/capture/capture_flow.gdc' 'ui/capture/capture_sync.gdc' 'tests/ui/phone/pc_fixture_service.gdc' 'tests/ui/phone/smoke_keychain.gdc' 'tests/ui/phone/smoke_bridge.gdc' 'tests/ui/phone/real_pc_pairing_check.gdc' 'ui/pc/mijia_connection.gdc' 'ui/pc/pc_sync.gdc' 'ui/pc/pc_use_mode.gdc' 'core/gateway/cloud_miot_transport.gdc'; do
             grep -a -q "$entry" "$app/SmartHomePixel.pck"
           done
+          plutil -extract CFBundleLocalizations json -o - "$info" | grep -q 'zh-Hans'
           exe="$app/$(plutil -extract CFBundleExecutable raw "$info")"
           test -x "$exe"
+          # 模拟器替身不能出现在真机包里。
+          ! grep -a -q 'SMARTHOME_SCAN_STANDIN' "$exe"
+          grep -a -q 'RoomCaptureView' "$exe"
           lipo -archs "$exe" | grep -qw arm64
           test ! -d "$app/_CodeSignature"
           if codesign -dv "$app" >/dev/null 2>&1; then
             echo "unexpected code signature on app" >&2
             exit 1
           fi
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.5.ipa"
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.6.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry SmartHomePixel-unsigned-1.0.5.ipa Payload
-          unzip -tq SmartHomePixel-unsigned-1.0.5.ipa
-          ls -l SmartHomePixel-unsigned-1.0.5.ipa
+          zip -qry SmartHomePixel-unsigned-1.0.6.ipa Payload
+          unzip -tq SmartHomePixel-unsigned-1.0.6.ipa
+          ls -l SmartHomePixel-unsigned-1.0.6.ipa
       - name: Upload simulator smoke evidence
         if: ${{ !cancelled() && steps.sim_smoke.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-simulator-smoke-1.0.5
+          name: ios-simulator-smoke-1.0.6
           path: ${{ runner.temp }}/sim-smoke/*
           if-no-files-found: ignore
       - name: Upload logs on failure
@@ -467,6 +489,6 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartHomePixel-unsigned-ipa-1.0.5
-          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.5.ipa
+          name: SmartHomePixel-unsigned-ipa-1.0.6
+          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.6.ipa
           if-no-files-found: error
