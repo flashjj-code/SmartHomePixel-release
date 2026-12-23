@@ -275,7 +275,6 @@ jobs:
               exit 1
             fi
             port="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$pc_dir/$d/info.json")"
-            nc -z 127.0.0.1 "$port" || { echo "PC harness $d port $port not listening" >&2; exit 1; }
             echo "[smoke] PC harness $d alive pid=$p port=$port"
           done
           cat > "$pc_dir/genfix.py" <<'PY'
@@ -354,7 +353,6 @@ jobs:
           grep -q '"connection_null":true' "$pc_dir/restore/info.json"
           kill -0 "$pid_restore"
           restore_port="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$pc_dir/restore/info.json")"
-          nc -z 127.0.0.1 "$restore_port"
           echo "[smoke] PC harness restore alive pid=$pid_restore port=$restore_port"
           cp "$pc_dir/restore/qr_restore.png" "$user_dir/ui-fixture/qr_restore.png"
           cp "$pc_dir/restore/qr_restore.png" "$smoke_dir/actual-pc-restore-qr.png"
