@@ -4,7 +4,24 @@
 > 分支：`feat/m7-ios-ui-fix`；代码状态 `367bca0`（本文件提交随后的 docs 提交）。  
 > 版本：`1.0.4`（项目版本、导出配置、IPA、artifact 全改为 1.0.4；旧 1.0.0/1.0.1/1.0.2/1.0.3 包保留未覆盖）。
 
-## 0. 1.0.7（1.0.6 独立复测返工，当前版本）
+## 0. 1.0.8（中断提示不再碰 ARSession.delegate，当前版本）
+
+1.0.7 为收中断回调套了一层 `ARSession.delegate` 转发代理。RoomPlan 靠这个 delegate 收数据，转发是否完整模拟器验证不了，一旦出错整个拍摄功能失效。派活方更正了上轮要求，**下面 1.0.7 的「第 4 项依据与取舍」作废**。
+
+- 删掉 `InterruptionProxy` 和 `watchInterruptions`，原生代码全程不读写 `ARSession.delegate`；`tools/test_m5_native_contract.py` 见到就失败。
+- 中断只按「超过 4 秒没有新画面」判断（读 [`ARSession.currentFrame`](https://developer.apple.com/documentation/arkit/arsession/currentframe)），画面恢复后提示自动消失。没有加系统通知等旁路：没找到足以说明它们不影响 RoomPlan 会话的文档依据。期间不 `pause()`，依据是 [`sessionInterruptionEnded`](https://developer.apple.com/documentation/arkit/arsessionobserver/sessioninterruptionended(_:))（条件恢复后会话自动继续）。
+- 诊断页去掉「原会话代理」；「相机中断次数」按画面停顿计数；新增「结束数据来源」。
+- `SkipPostProcessing`：苹果文档**没有明说**返回 `false` 后 `captureSession(_:didEndWith:error:)` 仍会调用。[`captureView(shouldPresent:error:)`](https://developer.apple.com/documentation/roomplan/roomcaptureviewdelegate/captureview(shouldpresent:error:)) 只说 `false` 跳过处理、原始数据可以保存使用；[`didEndWith`](https://developer.apple.com/documentation/roomplan/roomcapturesessiondelegate/capturesession(_:didendwith:error:))、[RoomBuilder](https://developer.apple.com/documentation/roomplan/roombuilder) 把两者写成并列的取数途径。所以视图代理收到数据时也保存，谁先到用谁，只存一次。
+- 拼合：`StructureBuilder` 实现 1.0.7 已删。`build_merged_structure` 空实现仍被 `capture_flow.gd` 的 `_confirm` 调用，保留；两个没人连接的信号 `merge_completed`、`merge_fallback_single_rooms` 删除。
+
+**验证**
+- 修复前失败：`scan_overlay_check.gd` 3 项、原生契约脚本（delegate 赋值）。修复后全过；单元测试 78 项。原生的停顿判断只在云端模拟器验证（替身冻结画面），本地没有对应的失败用例。
+- 云端同一公开提交 `85b88cb`（私有 `49c02c2`）连续 2 次通过：<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51494777899>、<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51575590002>（中间的 51494757979、51503583478 是 GitHub 未分配到 macOS 机器，0 步失败）。
+- 产物（取自 51494777899）：`Downloads/smarthome-v1-ipa/SmartHomePixel-unsigned-1.0.8.ipa`（SHA-256 `E723632E9AEAEA7B63659D9C80524A144FF129F7E07693CAA2561169DB6FD40E`）；截图 `Downloads/smarthome-v1-ipa/simulator-smoke-1.0.8/`（28 中断提示、26 诊断页）。
+
+**只能真机确认**：相机画面与墙数增长；来电/Siri/别的应用占用相机时是否真的停帧并提示、恢复后能否接着扫（长时间中断后坐标可能偏移）；结束后数据从哪条路到达（看诊断页「结束数据来源」）。
+
+## 0.1 1.0.7（1.0.6 独立复测返工）
 
 | 项 | 改动 |
 | --- | --- |
