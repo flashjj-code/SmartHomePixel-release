@@ -59,8 +59,6 @@ protected:
 				PropertyInfo(Variant::INT, "reason_code")));
 		ADD_SIGNAL(MethodInfo("room_exported", PropertyInfo(Variant::STRING, "room_id"),
 				PropertyInfo(Variant::STRING, "cm_json_path"), PropertyInfo(Variant::STRING, "video_mp4_path")));
-		ADD_SIGNAL(MethodInfo("merge_completed", PropertyInfo(Variant::STRING, "merged_json_path")));
-		ADD_SIGNAL(MethodInfo("merge_fallback_single_rooms", PropertyInfo(Variant::INT, "reason_code")));
 		ADD_SIGNAL(MethodInfo("capability_changed", PropertyInfo(Variant::INT, "code")));
 	}
 
@@ -80,8 +78,6 @@ public:
 						this->emit_signal(name, args[0], (int)args[1]);
 					} else if (name == "room_exported") {
 						this->emit_signal(name, args[0], args[1], args[2]);
-					} else if (name == "merge_completed") {
-						this->emit_signal(name, args[0]);
 					} else {
 						this->emit_signal(name, (int)args[0]);
 					}

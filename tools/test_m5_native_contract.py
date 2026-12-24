@@ -52,9 +52,16 @@ def verify():
     writer = (PLUGIN / "FrameRecorder.swift").read_text(encoding="utf-8")
     assert "frame.capturedImage" in room
     assert "RoomCaptureView(frame:" in room and "didProvide instruction" in room
-    assert "forwardingTarget" in room, "an ARSession delegate must forward to RoomPlan's own one"
     assert "willResignActiveNotification" not in room.split("#if targetEnvironment(simulator)")[0], "focus loss must not abort"
-    assert "didEnterBackgroundNotification" in room and "sessionWasInterrupted" in room
+    assert "didEnterBackgroundNotification" in room
+    # RoomPlan 靠 ARSession 的 delegate 收数据：原生代码不许读写它。
+    for source in sorted(PLUGIN.glob("*.swift")) + sorted(PLUGIN.glob("*.mm")):
+        code = "\n".join(line.split("//")[0] for line in source.read_text(encoding="utf-8").splitlines())
+        assert not re.search(r"ARSessionDelegate|arSession\s*[?!]?\s*\.\s*delegate|setDelegate", code), source.name + " touches ARSession.delegate"
+        # 按接收者白名单拦别名写法（let s = capture.arSession; s.delegate = ...）。
+        for receiver in re.findall(r"(\w+)\s*[?!]?\s*\.\s*delegate\s*=(?!=)", code):
+            assert receiver in ("captureSession", "view", "capture", "service"), f"{source.name}: {receiver}.delegate assigned"
+    assert "merge_completed" not in bridge
     assert "captureView(shouldPresent" in room, "RoomCaptureView must not post-process a second time"
     assert "pauseARSession: false" not in room, "the camera must stop on the room list"
     assert "StructureBuilder" not in room, "rooms from separate sessions share no coordinates"

@@ -188,14 +188,14 @@ func _run_scan() -> void:
 	_expect(_overlay_ok(s) and not s.primary.enabled and s.secondary.title == "暂停", "ok_overlay_shown", s)
 	await _native_shot("18-scan-start.png")
 	var messages := {}
-	for hint in range(1, 9):
+	for hint in range(1, 8):
 		await _drive("hint", hint)
 		s = await _scan_state()
 		messages[s.get("message", "")] = true
 		_expect(_overlay_ok(s), "ok_hint_%d_portrait" % hint, s)
 		if hint == 4:
 			await _native_shot("19-scan-hint-light.png")
-	_expect(messages.size() == 8, "ok_hints_switch", messages.keys())
+	_expect(messages.size() == 7, "ok_hints_switch", messages.keys())
 	await _drive("hint", 0)
 	capture._scan_started_ms -= 60000
 	s = await _scan_state()
@@ -218,7 +218,7 @@ func _run_scan() -> void:
 	await _native_shot("23-scan-landscape.png")
 	# 最长的文字在横屏也不能截断、不能压住按钮。
 	capture._stuck = true
-	for hint in [5, 6, 8]:
+	for hint in [5, 6, 7]:
 		await _drive("hint", hint)
 		s = await _scan_state()
 		_expect(_overlay_ok(s), "ok_hint_%d_landscape" % hint, s)
@@ -236,13 +236,15 @@ func _run_scan() -> void:
 	await _drive("resign")
 	s = await _scan_state()
 	_expect(_overlay_ok(s) and s.scanning, "ok_focus_loss_keeps_scan", s)
-	await _drive("interrupt", 1)
+	await _drive("freeze", 1)
+	await get_tree().create_timer(5.5).timeout
 	s = await _scan_state()
-	_expect(s.scanning and "打断" in s.message, "ok_interruption_keeps_scan", s)
+	_expect(s.scanning and "画面停住" in s.message and _overlay_ok(s), "ok_interruption_keeps_scan", s)
 	await _native_shot("28-scan-interrupted.png")
-	await _drive("interrupt", 0)
+	_expect(int(capture._bridge.get_diagnostics().get("interruptions", 0)) == 1, "ok_stall_counted", capture._bridge.get_diagnostics())
+	await _drive("freeze", 0)
 	s = await _scan_state()
-	_expect(s.scanning and "跟丢" in s.message, "ok_interruption_ended", s)
+	_expect(s.scanning and not "画面停住" in s.message, "ok_interruption_ended", s)
 	await _drive("background")
 	s = await _scan_state()
 	_expect(_overlay_gone(s) and find_label("房间清单") != null, "ok_background_closes", s)

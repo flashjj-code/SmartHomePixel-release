@@ -29,7 +29,7 @@ class Bridge extends RefCounted:
 		overlay = {"title": title, "message": message, "primary": primary, "enabled": enabled, "secondary": secondary}
 	func get_diagnostics() -> Dictionary:
 		return {"ios": "18.1", "model": "iPhone15,2", "state": "scanning", "frames": 90, "updates": 7,
-			"instructions": 2, "walls": 3, "last_error": "无"}
+			"instructions": 2, "walls": 3, "interruptions": 1, "delegate": "X", "last_error": "无"}
 
 var errors := 0
 
@@ -170,6 +170,10 @@ func run() -> void:
 		bridge.scan_hint.emit(id, hint)
 		seen[bridge.overlay.get("message", "")] = true
 	check(seen.size() == 7, "seven distinct hints (got %d)" % seen.size())
+	check(Flow.HINTS.size() == 8, "no hint depends on ARSession callbacks")
+	bridge.scan_hint.emit(id, 7)
+	var stalled := str(bridge.overlay.get("message"))
+	check(stalled.contains("来电") and stalled.contains("恢复") and stalled.contains("暂停"), "stall hint covers interruptions (%s)" % stalled)
 	bridge.scan_hint.emit(id, 0)
 	var waiting: String = bridge.overlay.get("message", "")
 	if phone.get("_scan_started_ms") != null:
@@ -199,6 +203,7 @@ func run() -> void:
 	if diag != null:
 		diag.pressed.emit()
 		var shown := text_of(phone)
+		check(not shown.contains("原会话代理") and shown.contains("相机中断次数"), "diagnostics drop the delegate line")
 		check(shown.contains("iPhone15,2") and shown.contains("18.1") and shown.contains("90") and not shown.contains("overlay"), "diagnostics page")
 	phone.queue_free()
 	# 上传途中后台检查清空地址表，剩下的地址仍要试完。

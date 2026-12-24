@@ -64,8 +64,7 @@ const EXPORT_TIMEOUT := 120.0
 # 序号与 RoomPlanBridge.swift 的 Hint 一致。
 const HINTS := ["", "离墙太远了，请走近一点", "离墙太近了，请退后一点", "走得太快了，请放慢",
 	"光线太暗，请开灯或拉开窗帘", "这里看不清特征，请对准墙角、门框或家具",
-	"手机跟丢了位置，请回到刚扫过的墙角停一下；一直对不上就点「暂停」重拍", "相机画面停住了，请点「暂停」后重新拍这个房间",
-	"相机被系统打断（来电或别的应用在用相机），结束后回到刚扫过的地方"]
+	"手机跟丢了位置，请回到刚扫过的墙角停一下；一直对不上就点「暂停」重拍", "相机画面停住了（可能是来电或别的应用在用相机）。画面恢复后接着扫；一直不恢复就点「暂停」重拍"]
 const INTERRUPTIONS := {1005: "录像保存失败，请继续采集。", 1101: "手机太热了，已停止拍摄。凉一会儿再继续采集。",
 	1102: "扫描范围超过上限，已停止。请只拍一个房间。", 1103: "手机跟丢了位置，拍摄已停止。请开灯后继续采集。",
 	1104: "拍摄会话出错，已停止。请继续采集；反复出现请截图「诊断」页。", 1105: "没有认出墙，这次没保存。请开灯、离墙 1–3 米再拍。"}
@@ -1018,7 +1017,7 @@ func _show_diagnostics() -> void:
 	var data: Dictionary = _bridge.get_diagnostics()
 	var names := {"ios": "iOS", "model": "机型", "state": "最近会话", "started": "开始时间", "seconds": "持续秒数",
 		"frames": "相机帧", "updates": "房间更新回调", "instructions": "提示回调", "walls": "墙", "openings": "门窗",
-		"tracking": "跟踪状态", "interruptions": "相机中断次数", "delegate": "原会话代理", "last_error": "最近错误"}
+		"tracking": "跟踪状态", "interruptions": "相机中断次数（画面停顿）", "source": "结束数据来源", "last_error": "最近错误"}
 	var lines := PackedStringArray(["应用版本：" + str(ProjectSettings.get_setting("application/config/version"))])
 	for key in names:
 		if data.has(key):
