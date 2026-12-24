@@ -50,9 +50,14 @@ def verify():
     assert '"ok"' in keychain and '"err_code"' in keychain, "Keychain read uses the frozen response shape"
     room = (PLUGIN / "RoomPlanBridge.swift").read_text(encoding="utf-8")
     writer = (PLUGIN / "FrameRecorder.swift").read_text(encoding="utf-8")
-    assert "frame.capturedImage" in room and "StructureBuilder" in room
+    assert "frame.capturedImage" in room
     assert "RoomCaptureView(frame:" in room and "didProvide instruction" in room
-    assert "arSession.delegate" not in room, "replacing the ARSession delegate can starve RoomPlan"
+    assert "forwardingTarget" in room, "an ARSession delegate must forward to RoomPlan's own one"
+    assert "willResignActiveNotification" not in room.split("#if targetEnvironment(simulator)")[0], "focus loss must not abort"
+    assert "didEnterBackgroundNotification" in room and "sessionWasInterrupted" in room
+    assert "captureView(shouldPresent" in room, "RoomCaptureView must not post-process a second time"
+    assert "pauseARSession: false" not in room, "the camera must stop on the room list"
+    assert "StructureBuilder" not in room, "rooms from separate sessions share no coordinates"
     assert "AVAssetWriterInputPixelBufferAdaptor" in writer and "AVCaptureSession" not in room + writer
     print("PASS: .gdip placement, iOS permissions, linkage symbols and three Swift bridge source contracts")
 

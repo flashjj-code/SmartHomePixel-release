@@ -166,7 +166,8 @@ func _overlay_ok(s: Dictionary) -> bool:
 	return s.get("overlay", false) and s.get("camera", "") == "RoomScanStandIn" and s.get("full", false) \
 		and int(s.get("overlays", 0)) == 1 and s.get("panel_safe", false) \
 		and s.primary.hit and s.primary.safe and s.secondary.hit and s.secondary.safe \
-		and int(s.primary.height) >= 44 and int(s.secondary.height) >= 44
+		and int(s.primary.height) >= 44 and int(s.secondary.height) >= 44 \
+		and int(s.get("font", 0)) == 17 and s.get("fits", false) and s.get("clear", false)
 
 func _overlay_gone(s: Dictionary) -> bool:
 	return not s.get("overlay", true) and not s.get("scanning", true) and not s.get("ticking", true)
@@ -187,13 +188,14 @@ func _run_scan() -> void:
 	_expect(_overlay_ok(s) and not s.primary.enabled and s.secondary.title == "暂停", "ok_overlay_shown", s)
 	await _native_shot("18-scan-start.png")
 	var messages := {}
-	for hint in range(1, 8):
+	for hint in range(1, 9):
 		await _drive("hint", hint)
 		s = await _scan_state()
 		messages[s.get("message", "")] = true
+		_expect(_overlay_ok(s), "ok_hint_%d_portrait" % hint, s)
 		if hint == 4:
 			await _native_shot("19-scan-hint-light.png")
-	_expect(messages.size() == 7, "ok_hints_switch", messages.keys())
+	_expect(messages.size() == 8, "ok_hints_switch", messages.keys())
 	await _drive("hint", 0)
 	capture._scan_started_ms -= 60000
 	s = await _scan_state()
@@ -214,6 +216,14 @@ func _run_scan() -> void:
 	s = await _scan_state()
 	_expect(_overlay_ok(s) and s.landscape, "ok_overlay_landscape", s)
 	await _native_shot("23-scan-landscape.png")
+	# 最长的文字在横屏也不能截断、不能压住按钮。
+	capture._stuck = true
+	for hint in [5, 6, 8]:
+		await _drive("hint", hint)
+		s = await _scan_state()
+		_expect(_overlay_ok(s), "ok_hint_%d_landscape" % hint, s)
+	await _native_shot("27-scan-landscape-long.png")
+	await _drive("hint", 0)
 	await _rotate(false)
 	s = await _scan_state()
 	_expect(_overlay_ok(s) and not s.landscape, "ok_overlay_portrait_again", s)
@@ -223,6 +233,16 @@ func _run_scan() -> void:
 	await _begin_scan("bed")
 	s = await _scan_state()
 	_expect(_overlay_ok(s), "ok_reopen_after_pause", s)
+	await _drive("resign")
+	s = await _scan_state()
+	_expect(_overlay_ok(s) and s.scanning, "ok_focus_loss_keeps_scan", s)
+	await _drive("interrupt", 1)
+	s = await _scan_state()
+	_expect(s.scanning and "打断" in s.message, "ok_interruption_keeps_scan", s)
+	await _native_shot("28-scan-interrupted.png")
+	await _drive("interrupt", 0)
+	s = await _scan_state()
+	_expect(s.scanning and "跟丢" in s.message, "ok_interruption_ended", s)
 	await _drive("background")
 	s = await _scan_state()
 	_expect(_overlay_gone(s) and find_label("房间清单") != null, "ok_background_closes", s)
@@ -231,7 +251,18 @@ func _run_scan() -> void:
 	s = await _scan_state()
 	_expect(_overlay_gone(s) and find_label_contains("太热") != null, "ok_session_error", s)
 	await shot("24-scan-error-list.png", "scan_error")
+	# 保存迟迟不回：可以离开，迟到的结果不进下一次。
 	await _begin_scan("bed")
+	await _drive("slow_export", 4)
+	await _drive("closed", 4)
+	await _drive("tap_primary")
+	_expect(find_button("不等了，返回清单") != null, "ok_saving_has_exit", _visible_text())
+	await shot("29-saving.png", "saving")
+	await tap(find_button("不等了，返回清单"))
+	await _begin_scan("bed")
+	await get_tree().create_timer(5.0).timeout
+	s = await _scan_state()
+	_expect(_overlay_ok(s) and s.scanning and capture._page == "scanning", "ok_late_result_ignored", s)
 	await _drive("closed", 4)
 	await _drive("tap_primary")
 	_expect(await _wait_until(func(): return find_button("这个房间拍好了") != null, 6000), "ok_finish_preview", _visible_text())
@@ -244,6 +275,12 @@ func _run_scan() -> void:
 	await _wait_until(func(): return find_button("这个房间拍好了") != null, 6000)
 	await tap(find_button("这个房间拍好了"))
 	await _frames(4)
+	await tap(find_button("补拍"))
+	await _frames(4)
+	_expect(find_button("确认补拍") != null, "ok_retake_asks", _visible_text())
+	await shot("30-retake-confirm.png", "retake_confirm")
+	await tap(find_button("返回"))
+	await _frames(4)
 	await _begin_scan("living")
 	s = await _scan_state()
 	_expect(_overlay_ok(s) and "客厅" in s.message, "ok_second_room", s)
@@ -254,6 +291,8 @@ func _run_scan() -> void:
 	await shot("25-scan-open-preview.png", "scan_open_preview")
 	await tap(find_button("这个房间拍好了"))
 	_expect(await _wait_until(func(): return find_button("诊断") != null, 6000), "ok_diag_entry", _visible_text())
+	_expect(find_label("轮廓未闭合") != null, "ok_open_marked", _visible_text())
+	await shot("31-room-list-open.png", "room_list_open")
 	var scroll: ScrollContainer = capture._scroll
 	scroll.scroll_vertical = int(scroll.get_v_scroll_bar().max_value)
 	await _frames(3)

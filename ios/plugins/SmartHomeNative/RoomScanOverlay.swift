@@ -31,10 +31,9 @@ final class RoomScanOverlay: UIView {
         panel.isUserInteractionEnabled = false
         addSubview(panel)
         message.textColor = Self.ink
-        message.font = .systemFont(ofSize: 14)
+        message.font = .systemFont(ofSize: 17)
         message.numberOfLines = 0
         message.textAlignment = .center
-        message.adjustsFontSizeToFitWidth = true
         panel.addSubview(message)
         for button in [primary, secondary] {
             Self.frame(button, radius: 4)
@@ -85,8 +84,8 @@ final class RoomScanOverlay: UIView {
         // 横屏时文字放在两个按钮中间，竖屏时放在按钮下面。
         let landscape = bounds.width > bounds.height
         let panelWidth = landscape ? max(0, width - (button.width + 8) * 2) : width
-        let fit = message.sizeThatFits(CGSize(width: panelWidth - 16, height: 200))
-        let height = max(landscape ? button.height : 34, min(fit.height, 96) + 12)
+        let fit = message.sizeThatFits(CGSize(width: panelWidth - 16, height: .greatestFiniteMagnitude))
+        let height = max(landscape ? button.height : 34, ceil(fit.height) + 12)
         panel.frame = CGRect(x: landscape ? left + button.width + 8 : left,
                              y: landscape ? top : top + button.height + 8, width: panelWidth, height: height)
         message.frame = panel.bounds.insetBy(dx: 8, dy: 6)

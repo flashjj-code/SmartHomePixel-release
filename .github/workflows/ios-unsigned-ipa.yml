@@ -381,10 +381,10 @@ jobs:
           rm -f "$user_dir/capture_connection.json"
           run_smoke "$udid13" "13pro-scan" "scan" "" "13pro-" "" "" "1"
           SC="$smoke_dir/report-13pro-scan.txt"
-          for key in ok_overlay_shown ok_hints_switch ok_stuck_advice ok_walls_grow ok_confirm_open_outline ok_continue_scanning ok_overlay_landscape ok_overlay_portrait_again ok_pause_closes ok_reopen_after_pause ok_background_closes ok_session_error ok_finish_preview ok_finish_closes ok_retake_reopens ok_second_room ok_open_outline_finish ok_diagnostics; do
+          for key in ok_overlay_shown ok_hints_switch ok_stuck_advice ok_walls_grow ok_confirm_open_outline ok_continue_scanning ok_overlay_landscape ok_overlay_portrait_again ok_pause_closes ok_reopen_after_pause ok_background_closes ok_session_error ok_finish_preview ok_finish_closes ok_retake_reopens ok_second_room ok_open_outline_finish ok_diagnostics ok_hint_8_portrait ok_hint_8_landscape ok_focus_loss_keeps_scan ok_interruption_keeps_scan ok_interruption_ended ok_saving_has_exit ok_late_result_ignored ok_retake_asks ok_open_marked; do
             grep -q "^$key=true$" "$SC"
           done
-          for f in 18-scan-start 19-scan-hint-light 20-scan-no-wall 21-scan-walls 22-scan-confirm 23-scan-landscape 24-scan-error-list 25-scan-open-preview 26-diagnostics; do
+          for f in 18-scan-start 19-scan-hint-light 20-scan-no-wall 21-scan-walls 22-scan-confirm 23-scan-landscape 24-scan-error-list 25-scan-open-preview 26-diagnostics 27-scan-landscape-long 28-scan-interrupted 29-saving 30-retake-confirm 31-room-list-open; do
             test -s "$smoke_dir/13pro-$f.png"
           done
           rm -f "$user_dir/capture_connection.json" "$user_dir/smoke_keychain.json"
@@ -436,7 +436,7 @@ jobs:
           plutil -lint "$info"
           plutil -p "$info"
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.6"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.7"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
           plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
@@ -463,18 +463,18 @@ jobs:
             echo "unexpected code signature on app" >&2
             exit 1
           fi
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.6.ipa"
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.7.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry SmartHomePixel-unsigned-1.0.6.ipa Payload
-          unzip -tq SmartHomePixel-unsigned-1.0.6.ipa
-          ls -l SmartHomePixel-unsigned-1.0.6.ipa
+          zip -qry SmartHomePixel-unsigned-1.0.7.ipa Payload
+          unzip -tq SmartHomePixel-unsigned-1.0.7.ipa
+          ls -l SmartHomePixel-unsigned-1.0.7.ipa
       - name: Upload simulator smoke evidence
         if: ${{ !cancelled() && steps.sim_smoke.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-simulator-smoke-1.0.6
+          name: ios-simulator-smoke-1.0.7
           path: ${{ runner.temp }}/sim-smoke/*
           if-no-files-found: ignore
       - name: Upload logs on failure
@@ -492,6 +492,6 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartHomePixel-unsigned-ipa-1.0.6
-          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.6.ipa
+          name: SmartHomePixel-unsigned-ipa-1.0.7
+          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.7.ipa
           if-no-files-found: error

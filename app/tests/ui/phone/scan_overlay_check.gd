@@ -53,6 +53,108 @@ func button(node: Node, text: String) -> Button:
 			return child
 	return null
 
+class Upload extends Node:
+	var ok := true
+	var calls := 0
+	func upload(_home: String, _id: String, _package: Dictionary) -> Dictionary:
+		calls += 1
+		return {"stored": true, "preview": {"walls": [[0, 0, 350, 0]]}} if ok else {}
+
+# 成品文件；gap 是最后一面墙缺的厘米数。
+func export_room(bridge: Bridge, id: String, gap: int) -> void:
+	var walls := [[0, 0, 350, 0], [350, 0, 350, 200], [350, 200, 0, 200], [0, 200, 0, gap]]
+	var json := FileAccess.open("user://final.json", FileAccess.WRITE)
+	json.store_string(JSON.stringify({"room_id": id, "unit": "cm",
+		"walls": walls.map(func(w): return {"a": [w[0], w[1]], "b": [w[2], w[3]]})}))
+	json.close()
+	var media := FileAccess.open("user://final.mp4", FileAccess.WRITE)
+	media.store_buffer(PackedByteArray([0, 0, 0, 24, 102, 116, 121, 112, 109, 112, 52, 50]))
+	media.close()
+	bridge.room_exported.emit(id, "user://final.json", "user://final.mp4")
+
+func press(node: Node, caption: String) -> bool:
+	var found := button(node, caption)
+	if found != null:
+		found.pressed.emit()
+	return found != null
+
+func scan_to_export(bridge: Bridge, id: String, live_closed: bool) -> void:
+	bridge.scan_stage_changed.emit(id, 3 if live_closed else 2, 4, 1, live_closed)
+	bridge.overlay_action.emit("primary")
+	if not live_closed:
+		bridge.overlay_action.emit("primary")
+
+func retake_and_export() -> void:
+	var phone: Control = Flow.new()
+	root.add_child(phone)
+	var bridge := Bridge.new()
+	var sync := Upload.new()
+	phone.add_child(sync)
+	var id := "a" + str(randi())
+	var home := "retake" + str(randi())
+	phone.enter({"home_id": home, "rooms": {id: "客厅", "other": "书房"}}, bridge, sync)
+	# 实时报闭合、成品缺 30 厘米
+	phone._start(id)
+	scan_to_export(bridge, id, true)
+	export_room(bridge, id, 30)
+	check(text_of(phone).contains("没有围成一圈"), "open final result is reported despite closed live outline")
+	press(phone, "这个房间拍好了")
+	check(text_of(phone).contains("轮廓未闭合"), "list matches the final result")
+	# 实时没闭合、成品闭合
+	check(press(phone, "补拍") and phone._page == "retake", "retake asks first")
+	press(phone, "返回")
+	check(phone._page == "room_list", "retake can be cancelled")
+	press(phone, "补拍")
+	press(phone, "确认补拍")
+	check(phone._page == "scanning", "confirmed retake starts")
+	scan_to_export(bridge, id, false)
+	export_room(bridge, id, 0)
+	check(phone._page == "preview" and not text_of(phone).contains("没有围成一圈"), "closed final result has no warning")
+	press(phone, "这个房间拍好了")
+	check(not text_of(phone).contains("轮廓未闭合") and button(phone, "补拍") != null, "good room can still be retaken")
+	var archive := "user://capture_queue/%s/%s/room.json" % [home, id]
+	var good := FileAccess.get_file_as_string(archive)
+	# 补拍暂停、上传失败、新结果没闭合，都不丢上一次
+	press(phone, "补拍")
+	press(phone, "确认补拍")
+	bridge.overlay_action.emit("secondary")
+	check(phone.state.room_status(id) == "已拍好", "unfinished retake keeps old result")
+	sync.ok = false
+	press(phone, "补拍")
+	press(phone, "确认补拍")
+	scan_to_export(bridge, id, true)
+	export_room(bridge, id, 5)
+	check(phone.state.room_status(id) == "已拍好" and FileAccess.get_file_as_string(archive) == good, "failed upload keeps old result")
+	sync.ok = true
+	var calls := sync.calls
+	press(phone, "补拍")
+	press(phone, "确认补拍")
+	scan_to_export(bridge, id, true)
+	export_room(bridge, id, 30)
+	check(press(phone, "保留原来的结果") and sync.calls == calls and FileAccess.get_file_as_string(archive) == good, "open retake does not silently replace a good result")
+	# 保存中：有返回、有超时，迟到结果不串
+	phone._start(id)
+	scan_to_export(bridge, id, true)
+	var aborted := bridge.aborted
+	check(press(phone, "不等了，返回清单") and phone._page == "room_list" and bridge.aborted == aborted + 1, "exporting page can be left")
+	phone._start(id)
+	scan_to_export(bridge, id, true)
+	phone.set("_export_wait", 999.0)
+	await process_frame
+	await process_frame
+	check(phone._page == "room_list" and text_of(phone).contains("超时"), "saving times out")
+	export_room(bridge, id, 0)
+	check(phone._page == "room_list", "late result ignored on list")
+	phone._start(id)
+	export_room(bridge, id, 0)
+	check(phone._page == "scanning", "late result ignored in next scan")
+	# 确认框弹出后轮廓闭合
+	bridge.scan_stage_changed.emit(id, 2, 3, 0, false)
+	bridge.overlay_action.emit("primary")
+	bridge.scan_stage_changed.emit(id, 3, 4, 1, true)
+	check(bridge.overlay.get("primary") == "完成" and str(bridge.overlay.get("message")).contains("已闭合"), "confirm text follows a closed outline")
+	phone.queue_free()
+
 func run() -> void:
 	var phone: Control = Flow.new()
 	root.add_child(phone)
@@ -88,18 +190,8 @@ func run() -> void:
 	bridge.scan_interrupted.emit(id, 1101)
 	check(phone._page == "room_list" and text_of(phone).contains("太热"), "session error shown in plain words")
 	phone._start(id)
-	# 轮廓没闭合就确认的房间，电脑会要求补拍，手机必须还能再拍。
-	phone.state.stage = phone.state.Stage.PREVIEW_CONFIRM
-	phone._open_outline = true
-	phone._confirm()
-	phone._back_to_room_list()
-	var again := button(phone, "补拍")
-	check(again != null, "open room can be retaken")
-	if again != null:
-		again.pressed.emit()
-		check(phone._page == "scanning", "retake of open room starts scanning")
-	else:
-		phone._start(id)
+	await retake_and_export()
+	phone._start(id)
 	bridge.overlay_action.emit("secondary")
 	check(bridge.aborted >= 1 and phone._page == "room_list", "overlay pause returns to list")
 	var diag := button(phone, "诊断")

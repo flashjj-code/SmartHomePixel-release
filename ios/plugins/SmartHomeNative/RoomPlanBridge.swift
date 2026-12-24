@@ -5,6 +5,45 @@ import RoomPlan
 import UIKit
 import simd
 
+/// 关掉 RoomCaptureView 结束后的自带后处理：成品由我们用 RoomBuilder 生成一次就够了。
+@available(iOS 16.0, *)
+@objc(SHSkipPostProcessing)
+final class SkipPostProcessing: NSObject, RoomCaptureViewDelegate {
+    override init() { super.init() }
+    required init?(coder: NSCoder) { super.init() }
+    func encode(with coder: NSCoder) {}
+    func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool { false }
+}
+
+/// 接相机中断与恢复回调。ARSession 只有一个 delegate，其余回调原样转给原来那个。
+final class InterruptionProxy: NSObject, ARSessionDelegate {
+    weak var original: ARSessionDelegate?
+    var changed: ((Bool) -> Void)?
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        original?.sessionWasInterrupted?(session)
+        changed?(true)
+    }
+
+    func sessionInterruptionEnded(_ session: ARSession) {
+        original?.sessionInterruptionEnded?(session)
+        changed?(false)
+    }
+
+    // 恢复后先尝试重新定位，否则坐标会和中断前对不上。
+    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool {
+        original?.sessionShouldAttemptRelocalization?(session) ?? true
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
+    }
+}
+
 @available(iOS 16.0, *)
 @objc(SHRoomPlanBridge)
 public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
@@ -17,7 +56,6 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         let view: UIView
         let capture: RoomCaptureSession?
         let recorder: FrameRecorder?
-        let shared: Bool
         var closed = false
         var walls = 0
         var finishing = false
@@ -27,10 +65,12 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         var maxYaw: Float = 0
     }
 
-    private var home = ""
-    private var ar: ARSession?
     private var active: Scan?
-    // 只从当前 ARSession 读帧，不设置它的 delegate，避免抢走 RoomPlan 自己的回调。
+    // 画面帧从 currentFrame 读；delegate 只为中断回调套一层转发。
+    private let skipPostProcessing = SkipPostProcessing()
+    private var proxy: InterruptionProxy?
+    private var interrupted = false
+    private var standInDelay = 0.3
     private var overlay: RoomScanOverlay?
     private var ticker: CADisplayLink?
     private var lastTimestamp: TimeInterval = 0
@@ -41,7 +81,6 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
     private var hint = 0
     private var diagnostics: [String: Any] = [:]
     private static let diagnosticsKey = "smarthome.scan.diagnostics"
-    private var rooms: [String: CapturedRoom] = [:]
     private var exports: [String: URL] = [:]
     private let work = DispatchQueue(label: "smarthome.room.geometry", qos: .utility)
     private var requestingPermission = false
@@ -49,7 +88,7 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
     public override init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(handleBackground),
-            name: UIApplication.willResignActiveNotification, object: nil)
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -87,10 +126,6 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         let capability = checkCapability()["code"] as? Int ?? 1001
         guard capability == 0 else { return capability }
         guard active == nil, Self.safeID(homeID), Self.safeID(room) else { return 1003 }
-        if home != homeID || !share {
-            resetShared()
-            home = homeID
-        }
         guard let window = Self.keyWindow() else { return 1005 }
         do {
             let folder = FileManager.default.temporaryDirectory
@@ -100,7 +135,7 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
             if Self.standIn {
                 #if targetEnvironment(simulator)
                 scan = Scan(id: room, folder: folder, view: RoomScanStandIn(frame: window.bounds),
-                            capture: nil, recorder: nil, shared: false)
+                            capture: nil, recorder: nil)
                 #else
                 return 1001
                 #endif
@@ -112,35 +147,19 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
                     remove(folder)
                     return 1005
                 }
-                // 每间房一个新的 RoomCaptureView；iOS 17 起多个房间共用同一个 ARSession。
-                let view: RoomCaptureView
-                var shared = false
-                if #available(iOS 17.0, *), share {
-                    let session: ARSession
-                    if let existing = ar {
-                        session = existing
-                    } else {
-                        session = ARSession()
-                        // 苹果要求传给 RoomCaptureView 的 ARSession 已经在跑世界跟踪。
-                        session.run(ARWorldTrackingConfiguration())
-                        ar = session
-                    }
-                    view = RoomCaptureView(frame: window.bounds, arSession: session)
-                    shared = true
-                } else {
-                    view = RoomCaptureView(frame: window.bounds)
-                }
+                // 每间房一个新视图和新会话：结束时相机随之停下，清单页不耗电、不和扫码抢相机。
+                let view = RoomCaptureView(frame: window.bounds)
                 view.captureSession.delegate = self
+                view.delegate = skipPostProcessing
                 scan = Scan(id: room, folder: folder, view: view, capture: view.captureSession,
-                            recorder: recorder, shared: shared)
+                            recorder: recorder)
             }
-            rooms.removeValue(forKey: room)
             if let previous = exports.removeValue(forKey: room) { remove(previous) }
             active = scan
             show(scan.view, in: window)
             diagnostics = ["ios": UIDevice.current.systemVersion, "model": Self.machine(), "state": "正在拍摄",
                 "started": Self.clock(), "seconds": 0, "frames": 0, "updates": 0, "instructions": 0,
-                "walls": 0, "openings": 0, "tracking": "无", "last_error": "无"]
+                "walls": 0, "openings": 0, "tracking": "无", "interruptions": 0, "delegate": "无", "last_error": "无"]
             saveDiagnostics()
             scan.capture?.run(configuration: RoomCaptureSession.Configuration())
             event?("scan_stage_changed", [room, 1, 0, 0, false])
@@ -160,6 +179,8 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         overlay = view
         instructionHint = 0
         hint = 0
+        interrupted = false
+        proxy = nil
         lastTimestamp = 0
         startedAt = CACurrentMediaTime()
         lastFrameAt = startedAt
@@ -173,6 +194,7 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
     private func hideOverlay() {
         ticker?.invalidate()
         ticker = nil
+        proxy?.changed = nil
         overlay?.removeFromSuperview()
         overlay = nil
     }
@@ -181,7 +203,10 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         guard var scan = active, !scan.finishing, let capture = scan.capture else { return }
         let now = CACurrentMediaTime()
         var next = instructionHint
-        if let frame = capture.arSession.currentFrame, frame.timestamp != lastTimestamp {
+        if proxy == nil, capture.arSession.currentFrame != nil { watchInterruptions(capture.arSession) }
+        if interrupted {
+            next = 8
+        } else if let frame = capture.arSession.currentFrame, frame.timestamp != lastTimestamp {
             lastTimestamp = frame.timestamp
             lastFrameAt = now
             count("frames")
@@ -226,6 +251,31 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
             savedAt = now
             saveDiagnostics()
         }
+    }
+
+    // 出第一帧时 RoomPlan 已经装好自己的 delegate，这时再套上去。
+    private func watchInterruptions(_ session: ARSession) {
+        let watcher = InterruptionProxy()
+        watcher.original = session.delegate
+        watcher.changed = { [weak self] value in
+            DispatchQueue.main.async { self?.interruption(value) }
+        }
+        proxy = watcher
+        diagnostics["delegate"] = session.delegate.map { String(describing: type(of: $0)) } ?? "无"
+        session.delegate = watcher
+    }
+
+    private func interruption(_ value: Bool) {
+        guard let scan = active, !scan.finishing else { return }
+        interrupted = value
+        lastFrameAt = CACurrentMediaTime()
+        if value {
+            count("interruptions")
+            setHint(8, room: scan.id)
+        } else {
+            setHint(6, room: scan.id)
+        }
+        saveDiagnostics()
     }
 
     private func setHint(_ value: Int, room: String) {
@@ -273,9 +323,9 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         record(state: state, error: error)
         active = nil
         scan.capture?.delegate = nil
-        scan.capture?.stop()
+        // 保存中的会话已经停过了。
+        if !scan.finishing { scan.capture?.stop() }
         hideOverlay()
-        resetShared()
         scan.recorder?.cancel()
         remove(scan.folder)
         event?("scan_interrupted", [scan.id, code])
@@ -286,13 +336,8 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         scan.finishing = true
         active = scan
         record(state: "正在保存")
-        if let capture = scan.capture {
-            if #available(iOS 17.0, *), scan.shared {
-                capture.stop(pauseARSession: false)
-            } else {
-                capture.stop()
-            }
-        }
+        // stop() 默认连 ARSession 一起暂停。
+        scan.capture?.stop()
         hideOverlay()
         #if targetEnvironment(simulator)
         if scan.capture == nil { exportStandIn(scan) }
@@ -300,11 +345,10 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         return ["code": 0]
     }
 
+    // 只有真正进后台才中断；控制中心、来电横幅等交给中断回调。已经在保存的让它存完。
     @objc private func handleBackground() {
-        if active != nil {
-            abort(code: 1003, state: "切到后台或来电中断")
-        } else {
-            resetShared()
+        if let scan = active, !scan.finishing {
+            abort(code: 1003, state: "切到后台中断")
         }
     }
 
@@ -388,7 +432,6 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
                                 }
                                 self.active = nil
                                 self.record(state: "已保存")
-                                if scan.shared { self.rooms[scan.id] = room }
                                 self.exports[scan.id] = scan.folder
                                 self.event?("room_exported", [scan.id, path.path,
                                     scan.folder.appendingPathComponent("room.mp4").path])
@@ -423,8 +466,14 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
                 event?("scan_stage_changed", [scan.id, scan.closed ? 3 : 2, value, 0, scan.closed])
             case "hint":
                 setHint(value, room: scan.id)
+            case "resign":
+                NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
             case "background":
-                handleBackground()
+                NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            case "interrupt":
+                interruption(value == 1)
+            case "slow_export":
+                standInDelay = Double(value)
             case "error":
                 abort(code: value, state: "会话出错", error: "替身错误 \(value)")
             default:
@@ -453,6 +502,11 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
             "full": view.camera.bounds.size == window.bounds.size,
             "overlays": window.subviews.filter { $0 is RoomScanOverlay }.count,
             "message": view.message.text ?? "", "panel_safe": safe.contains(view.panel.frame),
+            "font": Int(view.message.font.pointSize),
+            "fits": view.message.bounds.height + 0.5 >= view.message.sizeThatFits(
+                CGSize(width: view.message.bounds.width, height: .greatestFiniteMagnitude)).height,
+            "clear": !view.panel.frame.intersects(view.primary.frame) && !view.panel.frame.intersects(view.secondary.frame)
+                && view.panel.frame.maxY < window.bounds.height * 0.6,
             "landscape": window.bounds.width > window.bounds.height,
             "primary": describe(view.primary), "secondary": describe(view.secondary)]
         #else
@@ -472,7 +526,9 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
     }
 
     private func exportStandIn(_ scan: Scan) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        let delay = standInDelay
+        standInDelay = 0.3
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard self.active?.folder == scan.folder else { return }
             let walls = [[0, 0, 350, 0], [350, 0, 350, 200], [350, 200, 0, 200], [0, 200, 0, 0]]
                 .prefix(max(1, scan.walls)).map { ["a": [$0[0], $0[1]], "b": [$0[2], $0[3]]] }
@@ -488,56 +544,11 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
     }
     #endif
 
+    // 每间房是独立会话，坐标系不相通，不做多房间拼合；电脑端本来就按单间处理。
     @objc(buildMergedStructure:)
     public func buildMergedStructure(_ roomIDs: [String]) -> NSDictionary {
-        guard active == nil else { return ["code": 1003] }
-        guard #available(iOS 17.0, *) else { return fallback() }
-        let input = roomIDs.compactMap { rooms[$0] }
-        guard input.count >= 2, input.count == roomIDs.count else { return fallback() }
-        let captureHome = home
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("capture_queue", isDirectory: true)
-            .appendingPathComponent(captureHome, isDirectory: true)
-        resetShared()
-        work.async { [weak self] in
-            Task {
-                do {
-                    guard input.allSatisfy({ Self.closureError($0.walls) <= 0.15 }) else {
-                        DispatchQueue.main.async { _ = self?.fallback() }
-                        return
-                    }
-                    let structure = try await StructureBuilder(options: [.beautifyObjects]).capturedStructure(from: input)
-                    guard structure.rooms.count == input.count,
-                          structure.rooms.allSatisfy({ Self.closureError($0.walls) <= 0.15 }) else {
-                        DispatchQueue.main.async { _ = self?.fallback() }
-                        return
-                    }
-                    let target = folder.appendingPathComponent("merged.json")
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    try Self.write(["unit": "cm", "home_id": captureHome,
-                        "walls": structure.walls.map(Self.surface),
-                        "doors": structure.doors.map(Self.surface),
-                        "windows": structure.windows.map(Self.surface),
-                        "openings": structure.openings.map(Self.surface)], to: target)
-                    DispatchQueue.main.async { self?.event?("merge_completed", [target.path]) }
-                } catch {
-                    DispatchQueue.main.async { _ = self?.fallback() }
-                }
-            }
-        }
-        return ["code": 0]
-    }
-
-    private func fallback() -> NSDictionary {
-        resetShared()
         event?("merge_fallback_single_rooms", [1004])
         return ["code": 1004]
-    }
-
-    private func resetShared() {
-        ar?.pause()
-        ar = nil
-        rooms.removeAll()
     }
 
     private func fail(_ scan: Scan, code: Int, detail: String) {
@@ -545,7 +556,6 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
         guard active?.folder == scan.folder else { return }
         record(state: "保存失败", error: detail)
         active = nil
-        resetShared()
         event?("scan_interrupted", [scan.id, code])
     }
 

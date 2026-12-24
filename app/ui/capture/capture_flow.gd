@@ -6,6 +6,8 @@ const Sync = preload("res://ui/capture/capture_sync.gd")
 const Pair = preload("res://core/sync/lan_pairing.gd")
 const Style = preload("res://ui/capture/capture_style.gd")
 const Preview = preload("res://ui/capture/room_preview.gd")
+# 只读复用电脑端的轮廓判断，保证两边结论一致。
+const PcReview = preload("res://ui/pc/capture_review_wizard.gd")
 const ROOT := "user://capture_queue"
 const SETTINGS := "user://capture_connection.json"
 const SERVICE := "smarthomepixel.sync"
@@ -32,6 +34,8 @@ var _scan_started_ms := 0
 var _stuck := false
 var _confirm_open := false
 var _open_outline := false
+var _export_wait := 0.0
+var _held := {}
 var _progress_label: Label
 var _config := {}
 var _notice := ""
@@ -56,10 +60,12 @@ var _drag_active := false
 var _drag_total := 0.0
 const DRAG_THRESHOLD := 10.0
 const STUCK_MS := 25000
+const EXPORT_TIMEOUT := 120.0
 # 序号与 RoomPlanBridge.swift 的 Hint 一致。
 const HINTS := ["", "离墙太远了，请走近一点", "离墙太近了，请退后一点", "走得太快了，请放慢",
 	"光线太暗，请开灯或拉开窗帘", "这里看不清特征，请对准墙角、门框或家具",
-	"手机跟丢了位置，请回到刚扫过的墙角停一下", "相机画面停住了，请点「暂停」后重新拍这个房间"]
+	"手机跟丢了位置，请回到刚扫过的墙角停一下；一直对不上就点「暂停」重拍", "相机画面停住了，请点「暂停」后重新拍这个房间",
+	"相机被系统打断（来电或别的应用在用相机），结束后回到刚扫过的地方"]
 const INTERRUPTIONS := {1005: "录像保存失败，请继续采集。", 1101: "手机太热了，已停止拍摄。凉一会儿再继续采集。",
 	1102: "扫描范围超过上限，已停止。请只拍一个房间。", 1103: "手机跟丢了位置，拍摄已停止。请开灯后继续采集。",
 	1104: "拍摄会话出错，已停止。请继续采集；反复出现请截图「诊断」页。", 1105: "没有认出墙，这次没保存。请开灯、离墙 1–3 米再拍。"}
@@ -206,6 +212,8 @@ func _notification(what: int) -> void:
 		enter(_config, _bridge, _sync)
 	if what == NOTIFICATION_APPLICATION_PAUSED and state.stage == State.Stage.SCANNING:
 		_pause()
+		_notice = "切到后台，拍摄已中断，请继续采集。"
+		_render()
 
 func _on_resized() -> void:
 	_apply_safe_margins()
@@ -835,11 +843,11 @@ func _render() -> void:
 				_content.add_child(row)
 				var progress := state.room_status(id)
 				_label(state.rooms[id], 15, row)
-				_label(progress, 12, row)
+				_label("轮廓未闭合" if progress == "已拍好" and state.is_open(id) else progress, 12, row)
 				if progress != "已拍好":
 					_button("拍摄" if progress == "未拍" else "继续采集", _start.bind(id), true, row)
-				elif state.is_open(id):
-					_button("补拍", _start.bind(id), false, row)
+				else:
+					_button("补拍", _ask_retake.bind(id), false, row)
 			if _bridge:
 				_button("连接电脑", func(): _start_scan_flow(true))
 			if _bridge and _bridge.has_method("get_diagnostics"):
@@ -852,15 +860,16 @@ func _render() -> void:
 			_secondary = _button("暂停", _secondary_action)
 			_refresh_scan()
 		State.Stage.EXPORTING:
-			_layout(state.rooms[state.room_id], "正在保存房间")
+			_layout(state.rooms[state.room_id], "正在保存房间，大房间可能要一两分钟。")
 			_page = "exporting"
+			_button("不等了，返回清单", _abandon_export.bind("这次拍摄没有保存，请继续采集。"))
 		State.Stage.UPLOADING:
 			_layout(state.rooms[state.room_id], "正在上传到电脑")
 			_page = "uploading"
 		State.Stage.PREVIEW_CONFIRM:
 			var message := _notice
 			if _open_outline:
-				message = "这个房间的轮廓没有围成一圈，电脑上可能要求补拍。预览缺墙就点「补拍」。"
+				message = "这个房间的轮廓没有围成一圈，电脑会要求补拍，建议现在点「补拍」。"
 			_layout(state.rooms[state.room_id], message)
 			_page = "preview"
 			var preview := Preview.new()
@@ -879,7 +888,15 @@ func _back_to_room_list() -> void:
 	_notice = ""
 	_render()
 
+func _ask_retake(id: String) -> void:
+	_layout("补拍「%s」？" % state.rooms[id], "会重新扫一遍这个房间。新结果传到电脑之前，原来的结果一直保留。")
+	_page = "retake"
+	_scroll_top()
+	_button("确认补拍", _start.bind(id), true)
+	_button("返回", _render)
+
 func _start(id: String) -> void:
+	_held = {}
 	if not state.start_room(id):
 		_notice = "无法保存采集进度。"
 		_render()
@@ -908,6 +925,8 @@ func _scan_stage(id: String, _code: int, walls: int, openings: int, closed: bool
 		_refresh_scan()
 
 func _refresh_scan() -> void:
+	if state.closed:
+		_confirm_open = false
 	var message := "正在识别墙面，请环绕房间慢慢走一圈"
 	if state.closed:
 		message = "房间轮廓已闭合，可以点击「完成」"
@@ -931,7 +950,21 @@ func _refresh_scan() -> void:
 	if _bridge.has_method("set_scan_overlay"):
 		_bridge.set_scan_overlay(state.rooms[state.room_id], message, primary, enabled, secondary)
 
-func _process(_delta: float) -> void:
+func _abandon_export(notice: String) -> void:
+	if state.stage != State.Stage.EXPORTING:
+		return
+	state.interrupt()
+	# 原生层丢掉这次拍摄，之后迟到的结果不会再发上来。
+	_bridge.pause_and_abort_room()
+	_notice = notice
+	_render()
+
+func _process(delta: float) -> void:
+	if state.stage == State.Stage.EXPORTING and _held.is_empty():
+		# 按帧累计并封顶，切后台挂起的时间不算。
+		_export_wait += minf(delta, 1.0)
+		if _export_wait >= EXPORT_TIMEOUT:
+			_abandon_export("保存超时，这次没存下来，请继续采集。反复出现请截图「诊断」页。")
 	if state.stage == State.Stage.SCANNING and not _stuck and state.walls < 2 \
 			and Time.get_ticks_msec() - _scan_started_ms >= STUCK_MS:
 		_stuck = true
@@ -972,7 +1005,7 @@ func _scan_interrupted(id: String, code: int) -> void:
 	_render()
 
 func _finish() -> void:
-	_open_outline = not state.closed
+	_export_wait = 0.0
 	if not state.start_export(_confirm_open):
 		return
 	_confirm_open = false
@@ -985,7 +1018,7 @@ func _show_diagnostics() -> void:
 	var data: Dictionary = _bridge.get_diagnostics()
 	var names := {"ios": "iOS", "model": "机型", "state": "最近会话", "started": "开始时间", "seconds": "持续秒数",
 		"frames": "相机帧", "updates": "房间更新回调", "instructions": "提示回调", "walls": "墙", "openings": "门窗",
-		"tracking": "跟踪状态", "last_error": "最近错误"}
+		"tracking": "跟踪状态", "interruptions": "相机中断次数", "delegate": "原会话代理", "last_error": "最近错误"}
 	var lines := PackedStringArray(["应用版本：" + str(ProjectSettings.get_setting("application/config/version"))])
 	for key in names:
 		if data.has(key):
@@ -1002,9 +1035,37 @@ func _room_exported(id: String, json_path: String, video_path: String) -> void:
 	if state.stage != State.Stage.EXPORTING or id != state.room_id:
 		return
 	var package := Schema.single_room(id, FileAccess.get_file_as_bytes(json_path), FileAccess.get_file_as_bytes(video_path))
-	if package.is_empty() or not _archive(id, package.files):
+	# 先放在 .new 目录，上传成功才替换上一次的本地存档。
+	if package.is_empty() or not _archive(id + ".new", package.files):
 		_scan_interrupted(id, 1005)
 		return
+	_open_outline = not _outline_closed(id + ".new")
+	if _open_outline and state.room_status(id) == "已拍好" and not state.is_open(id):
+		_held = package
+		_ask_replace()
+		return
+	await _upload(id, package)
+
+func _outline_closed(folder: String) -> bool:
+	var checker := PcReview.new(null)
+	var result: Dictionary = checker.convert_m5(ProjectSettings.globalize_path(ROOT.path_join(state.home_id).path_join(folder)))
+	var rooms: Array = result.get("rooms", [])
+	return not rooms.is_empty() and not rooms[0].get("unclosed", false) and checker.valid_room(rooms[0])
+
+# 新结果没闭合而原来是好的：上传会替换电脑上的结果，先问。
+func _ask_replace() -> void:
+	var id: String = state.room_id
+	_layout("新结果没有围成一圈", "传到电脑会替换原来那次好的结果，电脑还会要求补拍。")
+	_page = "replace"
+	_button("保留原来的结果", func():
+		_held = {}
+		state.interrupt()
+		_notice = "已保留原来的结果。"
+		_render(), true)
+	_button("仍然上传新结果", func(): _upload(id, _held))
+
+func _upload(id: String, package: Dictionary) -> void:
+	_held = {}
 	if not state.begin_upload(id, {}):
 		return
 	_render()
@@ -1012,11 +1073,23 @@ func _room_exported(id: String, json_path: String, video_path: String) -> void:
 	var preview: Variant = response.get("preview")
 	if response.get("stored", false) and preview is Dictionary and not preview.is_empty():
 		state.geometry = preview
-		state.upload_succeeded()
+		if not _promote(id):
+			_notice = "结果已传到电脑，但手机本地存档没有更新。"
+		if not state.upload_succeeded(_open_outline):
+			_notice = "无法保存采集进度。"
 	else:
-		_notice = "上传失败，请检查电脑连接后继续采集。"
+		_notice = "上传失败，原来的结果还在。请检查电脑连接后再补拍。" if state.room_status(id) == "已拍好" else "上传失败，请检查电脑连接后继续采集。"
 		state.interrupt()
 	_render()
+
+func _promote(id: String) -> bool:
+	var base := ProjectSettings.globalize_path(ROOT.path_join(state.home_id))
+	var target := base.path_join(id)
+	if DirAccess.dir_exists_absolute(target):
+		for name in DirAccess.get_files_at(target):
+			DirAccess.remove_absolute(target.path_join(name))
+		DirAccess.remove_absolute(target)
+	return DirAccess.rename_absolute(base.path_join(id + ".new"), target) == OK
 
 func _archive(id: String, files: Dictionary) -> bool:
 	var directory := ProjectSettings.globalize_path(ROOT.path_join(state.home_id).path_join(id))

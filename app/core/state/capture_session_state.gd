@@ -46,7 +46,7 @@ func room_status(id: String) -> String:
 		return "已拍好"
 	return "未拍" if record.is_empty() else "中断续拍"
 
-# 轮廓没闭合就确认的房间仍算拍好，但允许补拍。
+# 成品轮廓没闭合就确认的房间仍算拍好，清单上单独标出。
 func is_open(id: String) -> bool:
 	return _progress.get(id, {}).get("open", false)
 
@@ -66,7 +66,8 @@ func completed_ids() -> Array:
 func start_room(id: String) -> bool:
 	if stage not in [Stage.ROOM_LIST, Stage.PREVIEW_CONFIRM] or not rooms.has(id):
 		return false
-	if (room_status(id) == "已拍好" and not is_open(id)) or not _save(id, {"confirmed": false}):
+	# 补拍时不动旧记录：新结果确认或上传成功前，上一次的结果一直有效。
+	if room_status(id) != "已拍好" and not _save(id, {"confirmed": false}):
 		return false
 	room_id = id
 	capture_id = ""
@@ -99,8 +100,11 @@ func begin_upload(id: String, preview: Dictionary) -> bool:
 	stage = Stage.UPLOADING
 	return true
 
-func upload_succeeded() -> bool:
+func upload_succeeded(open_outline := false) -> bool:
 	if stage != Stage.UPLOADING:
+		return false
+	# 补拍的结果一上传，电脑上就已经换掉了，手机记录要马上跟上。
+	if room_status(room_id) == "已拍好" and not _save(room_id, {"confirmed": true, "capture_id": capture_id, "open": open_outline}):
 		return false
 	stage = Stage.PREVIEW_CONFIRM
 	return true
