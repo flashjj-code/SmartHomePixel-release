@@ -4,7 +4,44 @@
 > 分支：`feat/m7-ios-ui-fix`；代码状态 `367bca0`（本文件提交随后的 docs 提交）。  
 > 版本：`1.0.4`（项目版本、导出配置、IPA、artifact 全改为 1.0.4；旧 1.0.0/1.0.1/1.0.2/1.0.3 包保留未覆盖）。
 
-## 0. 1.0.5（第 2 轮复测返工，当前版本）
+## 0. 1.0.6（真机拍房间没有相机画面，当前版本）
+
+### 根因
+- **已确认（读代码）**：只跑了 `RoomCaptureSession`，全仓没有 `RoomCaptureView`，所以拍摄页没有任何画面。
+- **推断（模拟器无法验证）**：两张截图停在「正在识别墙面」最可能是看不到画面、没对准墙。另有两处可能让回调收不到的写法，已一并去掉：覆盖了 `arSession.delegate` / `delegateQueue`；iOS 17 分支把没有 `run` 过的 ARSession 交给 RoomPlan（[苹果对 `RoomCaptureView(frame:arSession:)` 要求会话已在跑](https://developer.apple.com/documentation/roomplan/roomcaptureview/init(frame:arsession:))）。
+- 录像：最多一帧在途、后台队列编码，读代码未见会拖住 RoomPlan；真机以「诊断」页的回调次数为准。
+
+### 改动
+- 拍摄时全屏 `RoomCaptureView`（墙门窗描边、小模型、系统提示由苹果提供）；录像改为从同一个 `ARSession` 按帧读 `currentFrame`。每间房新建视图，iOS 17 起多房间共用一个 ARSession。
+- 「暂停」「完成」和状态文字是原生控件，贴安全区顶部，底部留给小模型；沿用现有配色和文案。应用声明 `zh-Hans`，让系统提示用中文。
+- 提示：离墙远/近、走太快、光线暗、纹理少、跟踪丢失、画面停住、会话出错（过热、范围超限、跟踪失败等）；25 秒认不出两面墙时给出做法和退出办法。
+- 「诊断」入口在房间清单底部：iOS、机型、会话状态、帧数、回调次数、墙数、最近错误；不含房间名、家庭编号和地址。
+- 顺带修复：上传途中后台检查清空地址表导致越界；扫码时左右横屏直接互翻不更新画面方向。
+
+### 「完成」条件
+- 原条件：所有墙必须首尾相接（15 cm 内）且有门洞或转满一圈。家具遮挡、开门、多出一段内墙都会让链断开，可能永远点不了。
+- 现在：闭合时直接结束；未闭合但认出 ≥2 面墙时可点，先说明「电脑上可能要求补拍」，确认后才结束。少于 2 面墙没有轮廓意义，仍禁用。
+- 电脑端 `capture_review_wizard.gd` 用同样的首尾相接规则（且需 ≥3 面墙），不满足会显示「轮廓未闭合，请补拍」。所以这类房间在手机上确认后仍保留「补拍」按钮。
+
+### 苹果文档
+- [RoomCaptureView](https://developer.apple.com/documentation/roomplan/roomcaptureview)（iOS 16.0+）、[`init(frame:arSession:)`](https://developer.apple.com/documentation/roomplan/roomcaptureview/init(frame:arsession:))（iOS 17.0+）
+- [RoomCaptureSession.Instruction](https://developer.apple.com/documentation/roomplan/roomcapturesession/instruction)、[CaptureError](https://developer.apple.com/documentation/roomplan/roomcapturesession/captureerror)、[stop(pauseARSession:)](https://developer.apple.com/documentation/roomplan/roomcapturesession/stop(pausearsession:))（iOS 17.0+）
+- [示例：引导用户完成房间扫描](https://developer.apple.com/documentation/roomplan/create-a-3d-model-of-an-interior-room-by-guiding-the-user-through-an-ar-experience)
+
+### 验证
+- 本地：`scan_overlay_check.gd`（修复前 12 项失败，含上传越界；修复后全过）、单元测试 78 项、手机首屏/旧结果/采集流程脚本通过。
+- 云端模拟器 `scan` 模式：真实原生桥接与叠层，只有相机画面换成**仅模拟器编译**的替身（打包步骤检查真机二进制不含它）。按钮用命中测试确认在最上层后触发；覆盖提示切换、确认、横竖屏、暂停/后台/出错关闭与重开、连拍两间、诊断页。
+- 公开提交 `19a2042`（私有 `b8fdd45`）连续 2 次完整通过：<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51454940253>、<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51454918442>（后者首次 GitHub 未分配到 macOS 机器，0 步，重跑通过）。之前几轮的失败：截屏等待太短、打包检查写错、CI 机器慢导致电脑端替身超时，前两项已修。
+- 产物（取自 51454940253）：`Downloads/smarthome-v1-ipa/SmartHomePixel-unsigned-1.0.6.ipa`（38,367,009 B，SHA-256 `5AE6B343EC602450C15192647CBFBE6B080C239C638DDBE4A6E379855E119AC2`）；截图 `Downloads/smarthome-v1-ipa/simulator-smoke-1.0.6/`（18–26 为拍摄界面与诊断页）。
+
+### 只能真机确认
+- 相机画面与描边是否出现、墙数是否增长、五种系统提示是否触发。
+- 我们的顶部控件是否挡住 RoomPlan 的系统提示，系统提示是否显示中文。
+- 录像是否正常、是否拖慢识别、长时间扫描发热。
+- 真实来电/切后台、连续多房间（iOS 17 共享 ARSession）不黑屏、合并结果。
+- 扫码左右横屏互翻的画面方向。
+
+## 0.5 1.0.5（第 2 轮复测返工）
 
 > 代码与验收脚本提交 `181ea98`（公开快照 `5a33886`）；下文 1.0.4 各节为历史记录。
 
