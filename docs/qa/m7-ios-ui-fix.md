@@ -4,7 +4,40 @@
 > 分支：`feat/m7-ios-ui-fix`；代码状态 `367bca0`（本文件提交随后的 docs 提交）。  
 > 版本：`1.0.4`（项目版本、导出配置、IPA、artifact 全改为 1.0.4；旧 1.0.0/1.0.1/1.0.2/1.0.3 包保留未覆盖）。
 
-## 0. 1.0.6（真机拍房间没有相机画面，当前版本）
+## 0. 1.0.7（1.0.6 独立复测返工，当前版本）
+
+| 项 | 改动 |
+| --- | --- |
+| 1 成品闭合 | 手机拿结束后生成的 `room.json`，直接调用电脑端 `capture_review_wizard.gd` 的 `convert_m5` / `valid_room`（只读复用，电脑端未改）判断闭合；预览提示、清单「轮廓未闭合」都按它。 |
+| 2 补拍 | 所有「已拍好」房间有「补拍」，先确认。开始补拍不改旧记录；本地存档先写 `.new`，上传成功才替换。新结果未闭合而原来是好的，先问「保留原来的结果 / 仍然上传」。补拍上传成功后手机记录立即跟着电脑更新。 |
+| 3 保存超时 | 「正在保存房间」有说明和「不等了，返回清单」，120 秒超时（按帧累计，挂起时间不算）。离开即让原生层丢弃该次，迟到结果不进下一次。 |
+| 4 中断 | 见下。 |
+| 5 字号 | 拍摄提示 17 号，高度随文字，横竖屏验证不截断、不压按钮。 |
+| 6 确认框 | 轮廓恰好闭合时确认框自动收起、文字更新。 |
+| 7 二次处理 | `RoomCaptureViewDelegate` 的 [`captureView(shouldPresent:error:)`](https://developer.apple.com/documentation/roomplan/roomcaptureviewdelegate/captureview(shouldpresent:error:)) 返回 `false`（默认 `true` 会再处理一遍）。保存走 `RoomCaptureSessionDelegate` 的原始数据，不受影响。 |
+| 8 相机停止 | 见下。 |
+
+**第 4 项依据与取舍**
+- Godot 4.8 `os_apple_embedded.mm`：失去焦点只发 `FOCUS_OUT`，真进后台才发 `APPLICATION_PAUSED`。原生层由 `willResignActive` 改为 `didEnterBackground` 中断；已在保存的让它存完。
+- [`sessionWasInterrupted`](https://developer.apple.com/documentation/arkit/arsessionobserver/sessionwasinterrupted(_:))：相机暂时拿不到数据，不要自己 `pause()`，否则收不到结束通知。[`sessionInterruptionEnded`](https://developer.apple.com/documentation/arkit/arsessionobserver/sessioninterruptionended(_:))：自动继续。[`sessionShouldAttemptRelocalization`](https://developer.apple.com/documentation/arkit/arsessionobserver/sessionshouldattemptrelocalization(_:)) 返回 `true`，对不上时提示用户回到原处或点「暂停」重拍。
+- 这些回调只能经 `ARSession.delegate` 收到。做法：出第一帧后套一层转发代理，其余回调原样交给原来的 delegate；`delegateQueue` 不动。诊断页记录原代理类型和中断次数。**真机上代理是否影响 RoomPlan 未验证。**
+
+**第 8 项取舍（单间可靠优先）**
+- 每间房新建 `RoomCaptureView` 和它自带的会话，结束时 `stop()`（默认暂停 ARSession）。清单页相机停止。
+- 因此各房间坐标系不相通，不再做 `StructureBuilder` 拼合（苹果[要求共享坐标空间](https://developer.apple.com/documentation/roomplan/scanning-the-rooms-of-a-single-structure)：会话不暂停或用 ARWorldMap 重定位）。原先生成的 `merged.json` 没有任何代码读取或上传，用户看到的结果不变。以后要拼合，需另做 ARWorldMap 重定位。
+
+**上传格式**：没有加字段。
+
+**已知限制（电脑端，未改）**：`capture_review_wizard.scan()` 会跳过电脑上已核对过的房间，这类房间手机补拍后电脑不会再提示新结果。上传响应丢失但电脑已收下时，手机会显示上传失败而电脑已是新结果。
+
+**验证**
+- 修复前失败：`scan_overlay_check.gd` 10 项（第 6 项另行去掉修复行确认会失败）、原生契约脚本（第 4、7、8 项的源码约束）。修复后全过；单元测试 78 项（原「已拍好不能再拍」断言按第 2 项改为可补拍且保留旧结果）。
+- 云端同一公开提交 `8746591`（私有 `eea3f3a`）两轮一次通过：<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51487164529>、<https://github.com/flashjj-code/SmartHomePixel-release/actions/runs/51487187306>。
+- 产物（取自 51487187306）：`Downloads/smarthome-v1-ipa/SmartHomePixel-unsigned-1.0.7.ipa`（38,376,082 B，SHA-256 `1617DE911880C8057BB7714067A28DDF1E976014454851ECEB5C63E67033623E`）；截图 `Downloads/smarthome-v1-ipa/simulator-smoke-1.0.7/`。
+
+**只能真机确认**：相机画面与墙数增长；来电/控制中心/Siri 后扫描能否继续和重定位；代理转发后 RoomPlan 是否正常；结束后是否真的不再二次处理、相机指示灯熄灭、随后扫码正常；真实房间生成耗时是否在 120 秒内；成品闭合判断与电脑实际结果；系统提示是否中文、是否被 17 号提示框挡住。
+
+## 0.3 1.0.6（真机拍房间没有相机画面）
 
 ### 根因
 - **已确认（读代码）**：只跑了 `RoomCaptureSession`，全仓没有 `RoomCaptureView`，所以拍摄页没有任何画面。
