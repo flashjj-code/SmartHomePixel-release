@@ -234,7 +234,26 @@ struct Checks {
             check(AuditStep.redirect(200, at: stage) == nil)
         }
         var pair: JSON = [:]
-        check(AuditStep.pairFailure(pair) == .scanInvalid)
+        check(AuditStep.pairFailure(pair) == .scanMissing)
+        check(AuditStep.pairFailure(["code": 1]) == .addressServerError)
+        check(AuditStep.pairFailure(["loginUrl": true]) == .scanType)
+        check(AuditStep.responseFailure(403, data: Data(), service: false) == .addressHTTP)
+        check(AuditStep.responseFailure(302, data: Data(), service: false) == .addressRedirect)
+        check(AuditStep.responseFailure(200, data: Data(), service: false) == .addressDecode)
+        check(AuditStep.responseFailure(200, data: Data("{}".utf8), service: true) == .serviceLocationMissing)
+        let samples: [(String, AuditStep)] = [
+            ("", .scanEmpty), ("http://invalid.example", .scanProtocol), ("https://bad host/", .scanCharacters),
+            ("https://[", .scanParse), ("https://example.invalid@account.xiaomi.com/", .scanUserInfo),
+            ("https://account.xiaomi.com:444/", .scanPort), ("https://account.xiaomi.com/#", .scanFragment),
+            ("https://account.xiaomi.com/%6cogin", .scanEncoding), ("https://account.xiaomi.com/../", .scanMalformedPath),
+            ("https://region.account.xiaomi.com/", .scanUnknownRegion), ("https://invalid.example/", .scanOtherHost),
+            ("https://account.xiaomi.com/other", .scanPath)
+        ]
+        for (raw, expected) in samples { check(AuditStep.pairFailure(["loginUrl": raw]) == expected) }
+        let encodedHost = "https://%61ccount.xiaomi.com/longPolling/login"
+        if URLComponents(string: encodedHost)?.host == Route.scan.rawValue {
+            check(AuditStep.pairFailure(["loginUrl": encodedHost]) == .scanAuthorityOldOnly)
+        }
         pair["loginUrl"] = BrowserEntry.origin + "/longPolling/login"
         check(AuditStep.pairFailure(pair) == .pollInvalid)
         pair["lp"] = "https://lp.account.xiaomi.com/lp/"

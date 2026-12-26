@@ -35,10 +35,6 @@ extension Page {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("anonymous") {
                 try await until { self.status.text == "未登录" }
-                fake.diagnostic = { host in
-                    // Only a host already validated by Route.scan, never a URL.
-                    try? Data(host.utf8).write(to: root.appendingPathComponent("api-host"), options: .atomic)
-                }
                 // No request on launch. The external reader must first prove it can
                 // inspect this very process, capture to a pipe and run OCR.
                 let permit = root.appendingPathComponent("reader-permit")

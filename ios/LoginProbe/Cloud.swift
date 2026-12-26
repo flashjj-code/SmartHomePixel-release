@@ -146,8 +146,9 @@ final class LiveCloud: Cloud {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, bytes.count <= 16_777_216 else { throw Failure.invalid }
         #if targetEnvironment(simulator)
-        if let stage = AuditStep.redirect(http.statusCode, at: url.path == "/pass/serviceLogin" ? .serviceRedirect : .addressRedirect) {
+        if let stage = AuditStep.responseFailure(http.statusCode, data: bytes, service: url.path == "/pass/serviceLogin") {
             AuditStep.emit(stage)
+            if stage == .addressDecode { throw Failure.invalid }
         }
         #endif
         if (300..<400).contains(http.statusCode) { throw Failure.unsafe }

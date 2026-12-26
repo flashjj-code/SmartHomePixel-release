@@ -171,7 +171,12 @@ class Progress:
 
 
 REJECTIONS = {
-    "duplicate", "serviceRedirect", "addressRedirect", "scanInvalid", "pollInvalid",
+    "duplicate", "serviceRedirect", "addressRedirect", "pollInvalid",
+    "serviceHTTP", "addressHTTP", "serviceDecode", "addressDecode", "addressServerError",
+    "serviceLocationMissing", "serviceLocationInvalid",
+    "scanMissing", "scanType", "scanEmpty", "scanProtocol", "scanCharacters", "scanParse",
+    "scanUserInfo", "scanPort", "scanFragment", "scanEncoding", "scanMalformedPath",
+    "scanUnknownRegion", "scanOtherHost", "scanPath", "scanAuthorityOldOnly", "scanAuthority", "scanUnknown",
     "scanRedirect", "scanResponseMismatch", "scanResponseInvalid", "regionalLocation",
     "otherLocation", "locationShape", "roundMismatch", "pageRedirect", "pageResponseMismatch",
     "pageNotHTML", "safariRedirect"
@@ -183,7 +188,7 @@ def read_stage(folder):
     if not path.exists():
         return "pending"
     value = path.read_text()
-    return value if value in REJECTIONS | {"begin", "scanRequest", "pageRequest", "safari"} else "unknown"
+    return value if value in REJECTIONS | {"begin", "scanRequest", "pageRequest", "safari", "scanAPIBase", "scanAPIRegion"} else "unknown"
 
 
 def audit(progress):
@@ -247,7 +252,6 @@ def audit(progress):
     progress.stage = "await-response"
     end = time.monotonic() + 85
     outcome = "not-loaded"
-    printed = False
     while time.monotonic() < end:
         time.sleep(2)
         loaded = (folder / "loaded").exists()
@@ -255,14 +259,6 @@ def audit(progress):
         outcome = classify(inspect(axe, device, loaded))
         # Re-read after AX: the app may have completed while the reader ran.
         stage = read_stage(folder)
-        if not printed and (folder / "api-host").exists():
-            host = (folder / "api-host").read_text()
-            if re.fullmatch(r"(?:(?:ak|c[0-9]{1,3})\.)?account\.xiaomi\.com", host):
-                print("Scan API host", host)
-            printed = True
-        if (folder / "page-validated").exists() and not (folder / "reported").exists():
-            print("Round match and HTML preflight passed: account.xiaomi.com")
-            (folder / "reported").touch()
         if stage in REJECTIONS:
             return stage
         if outcome == "unsafe":

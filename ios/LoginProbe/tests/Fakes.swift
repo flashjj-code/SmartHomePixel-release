@@ -2,7 +2,13 @@ import Foundation
 
 // Test-only closed vocabulary. Do not accept raw text in the diagnostic sink.
 enum AuditStep: String, CaseIterable {
-    case begin, duplicate, serviceRedirect, addressRedirect, scanInvalid, pollInvalid
+    case begin, duplicate, serviceRedirect, addressRedirect, pollInvalid
+    case serviceHTTP, addressHTTP, serviceDecode, addressDecode, addressServerError
+    case serviceLocationMissing, serviceLocationInvalid
+    case scanMissing, scanType, scanEmpty, scanProtocol, scanCharacters, scanParse
+    case scanUserInfo, scanPort, scanFragment, scanEncoding, scanMalformedPath
+    case scanUnknownRegion, scanOtherHost, scanPath, scanAuthorityOldOnly, scanAuthority
+    case scanUnknown, scanAPIBase, scanAPIRegion
     case scanRequest, scanRedirect, scanResponseMismatch, scanResponseInvalid
     case regionalLocation, otherLocation, locationShape, roundMismatch
     case pageRequest, pageRedirect, pageResponseMismatch, pageNotHTML
@@ -20,10 +26,47 @@ enum AuditStep: String, CaseIterable {
         (300..<400).contains(status) ? stage : nil
     }
 
-    static func pairFailure(_ pair: JSON) -> Self? {
-        guard (try? Route.scan.checked(pair["loginUrl"])) != nil else { return .scanInvalid }
-        guard (try? Route.poll.checked(pair["lp"])) != nil else { return .pollInvalid }
+    static func responseFailure(_ status: Int, data: Data, service: Bool) -> Self? {
+        if (300..<400).contains(status) { return service ? .serviceRedirect : .addressRedirect }
+        if status != 200 { return service ? .serviceHTTP : .addressHTTP }
+        guard let object = try? decode(data) else { return service ? .serviceDecode : .addressDecode }
+        if service {
+            guard let raw = object["location"] as? String else { return .serviceLocationMissing }
+            guard let query = URLComponents(string: raw)?.percentEncodedQuery, !query.isEmpty else {
+                return .serviceLocationInvalid
+            }
+        }
         return nil
+    }
+
+    static func pairFailure(_ pair: JSON) -> Self? {
+        if (try? Route.scan.checked(pair["loginUrl"])) != nil {
+            return (try? Route.poll.checked(pair["lp"])) == nil ? .pollInvalid : nil
+        }
+        if let code = number(pair["code"]), code != 0 { return .addressServerError }
+        guard let raw = pair["loginUrl"] else { return .scanMissing }
+        guard let text = raw as? String else { return .scanType }
+        guard !text.isEmpty else { return .scanEmpty }
+        guard text.hasPrefix("https://") else { return .scanProtocol }
+        guard !text.contains("\\"), text.utf8.allSatisfy({ (33...126).contains($0) }) else { return .scanCharacters }
+        guard let parts = URLComponents(string: text), let host = parts.host, let url = parts.url else { return .scanParse }
+        if parts.user != nil || parts.password != nil { return .scanUserInfo }
+        if parts.port != nil { return .scanPort }
+        if parts.fragment != nil { return .scanFragment }
+        if parts.percentEncodedPath.contains("%") || url.absoluteString != text { return .scanEncoding }
+        if parts.path.contains("..") { return .scanMalformedPath }
+        let base = Route.scan.rawValue
+        let prefix = String(host.dropLast(base.count))
+        let regional = host.hasSuffix(base) && prefix.range(of: #"^(ak|c[0-9]+)\.$"#, options: .regularExpression) != nil
+        guard host == base || regional else {
+            return host.hasSuffix("." + base) ? .scanUnknownRegion : .scanOtherHost
+        }
+        // At this point every check in the old build except the path has passed.
+        if !text.hasPrefix("https://" + host + "/") {
+            return parts.path == "/longPolling/login" ? .scanAuthorityOldOnly : .scanAuthority
+        }
+        if parts.path != "/longPolling/login" { return .scanPath }
+        return .scanUnknown
     }
 
     static func locationFailure(_ body: Data, reason: Failure) -> Self {
@@ -105,7 +148,6 @@ final class FakeCloud: Cloud {
     var failResolution = false
     #if targetEnvironment(simulator)
     private let live = LiveCloud()
-    var diagnostic: (String) -> Void = { _ in }
     #endif
 
     func start() async throws -> (URL, URL) {
@@ -115,7 +157,7 @@ final class FakeCloud: Cloud {
             started = true
             AuditStep.emit(.begin)
             let pair = try await live.start()
-            diagnostic(pair.0.host ?? "unknown")
+            AuditStep.emit(pair.0.host == Route.scan.rawValue ? .scanAPIBase : .scanAPIRegion)
             return pair
         }
         #endif
