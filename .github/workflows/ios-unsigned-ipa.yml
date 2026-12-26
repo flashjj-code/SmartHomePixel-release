@@ -1,6 +1,11 @@
 name: iOS unsigned IPA
 on:
   workflow_dispatch:
+    inputs:
+      anonymous_check:
+        type: boolean
+        description: Single anonymous simulator browser check
+        default: false
 permissions:
   contents: read
 jobs:
@@ -15,6 +20,8 @@ jobs:
             ios/LoginProbe
           sparse-checkout-cone-mode: false
       - name: Test, walk simulator and package login probe
+        env:
+          ANONYMOUS_CHECK: ${{ inputs.anonymous_check }}
         shell: bash
         run: |
           set -euo pipefail

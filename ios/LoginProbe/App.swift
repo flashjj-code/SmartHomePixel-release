@@ -113,13 +113,14 @@ final class Page: UIViewController, SFSafariViewControllerDelegate {
             self?.browser = nil
         }
         flow.open = { [weak self] url in
-            #if !targetEnvironment(simulator)
+            #if targetEnvironment(simulator)
+            guard self?.fake.anonymous == true else { return }
+            #endif
             let sheet = SFSafariViewController(url: url)
             sheet.delegate = self
             sheet.isModalInPresentation = true
             self?.browser = sheet
             self?.present(sheet, animated: true)
-            #endif
         }
         flow.savePhoto = { [unowned self] url, id in
             #if targetEnvironment(simulator)
@@ -148,6 +149,19 @@ final class Page: UIViewController, SFSafariViewControllerDelegate {
         guard let qr = filter.outputImage else { throw Failure.photo }
         let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: qr.extent.insetBy(dx: -4, dy: -4))
         return qr.composited(over: white).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+    }
+
+    #if targetEnvironment(simulator)
+    func safariViewController(_ controller: SFSafariViewController, didCompleteInitialLoad success: Bool) {
+        guard controller === browser, fake.anonymous, success else { return }
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? Data().write(to: root.appendingPathComponent("loaded"))
+    }
+    #endif
+
+    func safariViewController(_ controller: SFSafariViewController, initialLoadDidRedirectTo url: URL) {
+        guard controller === browser else { return }
+        if (try? BrowserEntry.page(url.absoluteString)) == nil { flow.rejectRedirect() }
     }
 
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) {

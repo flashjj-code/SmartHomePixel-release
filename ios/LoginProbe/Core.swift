@@ -5,6 +5,8 @@ typealias JSON = [String: Any]
 typealias Session = [String: String]
 
 enum Failure: String, Error {
+    case unbound = "无法核对本次登录"
+    case notPage = "未返回登录页面"
     case unsafe = "地址异常，停止验证"
     case invalid = "响应异常"
     case identity = "身份冲突，停止验证"
@@ -35,7 +37,7 @@ func identifier(_ value: Any?) throws -> String {
 }
 
 enum Route: String {
-    case browser = "account.xiaomi.com"
+    case scan = "account.xiaomi.com"
     case poll = "lp.account.xiaomi.com"
     case ticket = "sts.api.mijia.tech"
 
@@ -49,9 +51,9 @@ enum Route: String {
         let prefix = String(host.dropLast(rawValue.count))
         let regional = self != .ticket && host.hasSuffix(rawValue) &&
             prefix.range(of: #"^(ak|c[0-9]+)\.$"#, options: .regularExpression) != nil
-        guard host == rawValue || regional else { throw Failure.unsafe }
+        guard text.hasPrefix("https://" + host + "/"), host == rawValue || regional else { throw Failure.unsafe }
         switch self {
-        case .browser: guard c.path == "/longPolling/login" else { throw Failure.unsafe }
+        case .scan: guard c.path == "/longPolling/login" else { throw Failure.unsafe }
         case .poll: guard c.path.hasPrefix("/lp/") else { throw Failure.unsafe }
         case .ticket:
             guard c.path == "/mijia/sts", c.query?.isEmpty == false else { throw Failure.unsafe }

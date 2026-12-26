@@ -50,6 +50,11 @@ final class Flow {
         }
     }
 
+    func rejectRedirect() {
+        stop()
+        show(Failure.unsafe.rawValue, [.logout])
+    }
+
     func cancel() {
         stop()
         show("已取消", [.web, .confirm])
@@ -142,7 +147,14 @@ final class Flow {
         } else {
             let (url, poll) = try await api.start()
             try await foreground(id)
-            if button == .photo {
+            let page: URL?
+            if button == .web {
+                phase = "检查登录页面"
+                let target = try await api.browserPage(for: url)
+                try await foreground(id)
+                page = try BrowserEntry.page(target.absoluteString)
+            } else {
+                page = nil
                 cleanupPhoto = true
                 try await savePhoto(url, id)
                 try await foreground(id)
@@ -151,7 +163,7 @@ final class Flow {
             show(button == .photo ? "已保存 · 等待确认" : phase, [.cancel])
             round.beginWait()
             waiting = true
-            if button == .web { open(url) }
+            if let page { open(page) }
             let answer = try await api.poll(poll)
             try round.check(id)
             waiting = false

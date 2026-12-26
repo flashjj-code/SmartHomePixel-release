@@ -11,6 +11,7 @@ root = Path(__file__).resolve().parent
 plist = plistlib.loads((root / "Info.plist").read_bytes())
 bundle = "com.smarthomepixel.loginprobe"
 assert plist["CFBundleIdentifier"] == bundle
+assert plist["CFBundleVersion"] == "3"
 assert plist["CFBundleDisplayName"] == "米家登录验证"
 assert "NSAppTransportSecurity" not in plist
 assert "NSPhotoLibraryUsageDescription" not in plist

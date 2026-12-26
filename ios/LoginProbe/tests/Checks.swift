@@ -92,8 +92,13 @@ struct Checks {
         check(try !Vault(memory).startup())
 
         // No protected-data callback. Returning to the foreground is not a restart.
+        memory.rejectMarker = true
         first.vault.enteredBackground(covered: true)
+        check(memory.state == "trial0")
+        check(try !Vault(memory).startup())
+        memory.rejectMarker = false
         first.refreshTrial()
+        check(memory.state == "trial1")
         check(label == "请划掉重开" && buttons.isEmpty)
         check(try !first.vault.startup())
         check(memory.values["trial"] != nil)
@@ -173,7 +178,59 @@ struct Checks {
     }
 
     @MainActor
+    static func testBrowserIsolation() async throws {
+        let fake = FakeCloud()
+        let flow = Flow(Vault(Memory())) { fake }
+        flow.active = true
+        var pages = [URL](), photos = [Data]()
+        flow.open = { pages.append($0) }
+        flow.savePhoto = { url, _ in photos.append(Data(url.absoluteString.utf8)) }
+        fake.error = .disconnected
+        for action in [Flow.Button.web, .photo, .web] {
+            if action == .photo { flow.press(.confirm) }
+            flow.press(action)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        check(fake.pairs.count == 3 && Set(fake.polls).count == 3)
+        check(fake.polls == fake.pairs.map { $0.1 })
+        check(fake.scans == [fake.pairs[0].0, fake.pairs[2].0])
+        check(photos == [Data(fake.pairs[1].0.absoluteString.utf8)])
+        check(pages == fake.resolved && pages.count == 2)
+        check(pages.allSatisfy { $0.path == BrowserEntry.path && $0.absoluteString.hasSuffix("opaque=%2b%2F%3d") })
+        fake.failResolution = true
+        flow.press(.web)
+        try await Task.sleep(for: .milliseconds(60))
+        check(pages.count == 2 && fake.polls.count == 3)
+        let path = BrowserEntry.path + "?x=1"
+        for prefix in ["http://account.xiaomi.com", "https://ak.account.xiaomi.com", "https://account.xiaomi.com.invalid",
+                       "https://account.xiaomi.com:444", "https://account.xiaomi.com@invalid.example",
+                       "https://invalid.example@account.xiaomi.com", "https://%61ccount.xiaomi.com"] {
+            rejects { _ = try BrowserEntry.page(prefix + path) }
+        }
+        rejects { _ = try BrowserEntry.page(fake.pairs[0].0.absoluteString) }
+        for raw in [BrowserEntry.origin + "/fe/service/login?x=1#fragment",
+                    BrowserEntry.origin + "/fe/service/%6cogin?x=1",
+                    BrowserEntry.origin + "/fe/service/../service/login?x=1",
+                    BrowserEntry.origin + "/fe/service/login"] {
+            rejects { _ = try BrowserEntry.page(raw) }
+        }
+        let wrong = try JSONSerialization.data(withJSONObject: ["code": 70016, "location": pages[0].absoluteString])
+        rejects { _ = try BrowserEntry.resolve(fake.pairs[2].0, status: 200, mime: "application/json", body: wrong) }
+        rejects { _ = try BrowserEntry.resolve(fake.pairs[0].0, status: 200, mime: "image/png", body: wrong) }
+        let regional = try Route.scan.checked("https://ak.account.xiaomi.com/longPolling/login?ticket=" + UUID().uuidString)
+        _ = try FakeCloud.response(for: regional)
+        try BrowserEntry.checkDocument(status: 200, mime: "text/html",
+            body: Data("<!doctype html><html><body><form></form></body></html>".utf8))
+        for text in ["&&&START&&&{}", "{}", "[]", "<html><body><pre>{}</pre></body></html>", "<html>error</html>"] {
+            rejects { try BrowserEntry.checkDocument(status: 200, mime: "text/html", body: Data(text.utf8)) }
+        }
+        rejects { _ = try BrowserEntry.resolve(fake.pairs[0].0, status: 302, mime: "application/json", body: Data()) }
+        print("PASS testBrowserIsolation")
+    }
+
+    @MainActor
     static func main() async throws {
+        try await testBrowserIsolation()
         try testChallengeMapping()
         try await testStoppedLogout()
         try await testWebsiteCleanup()
@@ -185,9 +242,9 @@ struct Checks {
                     "https://account.xiaomi.com/longPolling/login/../login",
                     "https://account.xiaomi.com:443/longPolling/login",
                     "https://account.xiaomi.com/longPolling/login#x"] {
-            rejects { _ = try Route.browser.checked(url) }
+            rejects { _ = try Route.scan.checked(url) }
         }
-        _ = try Route.browser.checked("https://account.xiaomi.com/longPolling/login")
+        _ = try Route.scan.checked("https://account.xiaomi.com/longPolling/login")
         _ = try Route.poll.checked("https://c1.lp.account.xiaomi.com/lp/")
         rejects { _ = try Route.ticket.checked("https://sts.api.mijia.tech/mijia/sts") }
         let data = Data(UUID().uuidString.utf8)

@@ -22,6 +22,7 @@ final class Memory: Storage {
     var state: String?
     #endif
     var broken: String?
+    var rejectMarker = false
     func get(_ name: String) throws -> String? { values[name] }
     func put(_ name: String, _ value: String?) throws {
         if name == broken { throw Failure.signing }
@@ -31,7 +32,10 @@ final class Memory: Storage {
         #endif
     }
     func marker() throws -> String? { state }
-    func mark(_ value: String) throws { state = value }
+    func mark(_ value: String) throws {
+        if rejectMarker { throw Failure.locked }
+        state = value
+    }
 }
 
 func synthetic() -> Session {
@@ -53,11 +57,66 @@ final class FakeCloud: Cloud {
     func preflight() async throws {
         if let preflightError { throw preflightError }
     }
+    var anonymous = false
+    var started = false
+    var scans: [URL] = []
+    var polls: [URL] = []
+    var resolved: [URL] = []
+    var pairs: [(URL, URL)] = []
+    var failResolution = false
+    #if targetEnvironment(simulator)
+    private let live = LiveCloud()
+    var diagnostic: (String) -> Void = { _ in }
+    #endif
+
     func start() async throws -> (URL, URL) {
-        let url = URL(string: "https://example.invalid/" + UUID().uuidString)!
-        return (url,url)
+        #if targetEnvironment(simulator)
+        if anonymous {
+            guard !started else { throw Failure.unsafe }
+            started = true
+            let pair = try await live.start()
+            diagnostic(pair.0.host ?? "unknown")
+            return pair
+        }
+        #endif
+        let nonce = UUID().uuidString
+        let scan = URL(string: BrowserEntry.origin + "/longPolling/login?ticket=" + nonce + "&x=%2B%3D")!
+        let poll = URL(string: "https://lp.account.xiaomi.com/lp/" + nonce)!
+        pairs.append((scan, poll))
+        return (scan, poll)
+    }
+
+    func browserPage(for scan: URL) async throws -> URL {
+        #if targetEnvironment(simulator)
+        if anonymous {
+            let page = try await live.browserPage(for: scan)
+            let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? Data().write(to: root.appendingPathComponent("page-validated"))
+            return page
+        }
+        #endif
+        scans.append(scan)
+        let target = try Self.response(for: scan, mismatched: failResolution)
+        resolved.append(target)
+        return target
+    }
+
+    static func response(for scan: URL, mismatched: Bool = false) throws -> URL {
+        let nested = mismatched ? UUID().uuidString : scan.absoluteString
+        let encoded = nested.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let raw = BrowserEntry.origin + BrowserEntry.path + "?qs=" + encoded + "&opaque=%2b%2F%3d"
+        let body = Data("&&&START&&&".utf8) + (try JSONSerialization.data(withJSONObject: ["code": 70016, "location": raw]))
+        return try BrowserEntry.resolve(scan, status: 200, mime: "application/json", body: body)
     }
     func poll(_ url: URL) async throws -> JSON {
+        #if targetEnvironment(simulator)
+        if anonymous {
+            // No live polling, approval, exchange or inventory in the anonymous audit.
+            try await Task.sleep(for: .seconds(120))
+            throw Failure.expired
+        }
+        #endif
+        polls.append(url)
         if held { await withCheckedContinuation { pending = $0 } }
         if let error { throw error }
         return [:]

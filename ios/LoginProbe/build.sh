@@ -3,8 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="$RUNNER_TEMP/login-probe"
 mkdir -p "$out/screens" "$out/Payload/LoginProbe.app" "$out/LoginProbe.app"
-core=(Core.swift Flow.swift Vault.swift Cloud.swift)
+core=(BrowserEntry.swift Core.swift Flow.swift Vault.swift Cloud.swift)
 python3 verify.py
+python3 -B tests/test_browser_audit.py
+if [[ "${ANONYMOUS_CHECK:-false}" == true ]]; then
+  swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx14.0 tests/SafeCrop.swift -o "$out/crop"
+  mkdir -p "$out/reader"
+  curl --retry 2 --max-time 120 -fsSL https://github.com/cameroncooke/AXe/releases/download/v2.3.0/AXe-macOS-homebrew-v2.3.0.tar.gz -o "$out/reader.tgz"
+  echo "557bdd7b2b97e1f84ec316e45ab5614f00f37b43f20283a23a50173d039d6c8e  $out/reader.tgz" | shasum -a 256 -c - >/dev/null
+  tar -xzf "$out/reader.tgz" -C "$out/reader"
+  test -x "$out/reader/axe"
+fi
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 "${core[@]}" tests/Fakes.swift tests/Checks.swift -o "$out/checks"
 "$out/checks"
 
@@ -36,7 +45,7 @@ for phase in initial backgroundOnly missingTrial login restore empty; do
     sleep 1
   done
   test -f "$folder/done"
-  xcrun simctl terminate "$device" "$id"
+  if [[ "$phase" != empty ]]; then xcrun simctl terminate "$device" "$id"; fi
   rm "$folder/done"
   cp "$folder/"*.png "$out/screens/"
 done
@@ -48,3 +57,11 @@ if codesign -d "$app/LoginProbe" 2>/dev/null; then exit 1; fi
 ipa="$out/LoginProbe-unsigned.ipa"
 (cd "$out" && zip -q "$ipa" Payload/LoginProbe.app/{Info.plist,LoginProbe})
 python3 verify.py "$ipa"
+
+# Separate opt-in. All compiles, synthetic tests and packaging finish before
+# the single anonymous launch. Only an audited crop can enter the artifact.
+if [[ "${ANONYMOUS_CHECK:-false}" == true ]]; then
+  if ! python3 -B tests/browser_audit.py "$out/reader/axe" "$device" "$folder" "$out/crop" "$out/screens/12-browser-safe.png" 2>/dev/null; then
+    echo "::warning::Anonymous page not verified. No web screenshot released."
+  fi
+fi

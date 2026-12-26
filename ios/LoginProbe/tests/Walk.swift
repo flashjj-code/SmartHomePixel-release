@@ -33,6 +33,16 @@ extension Page {
         }
         do {
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("anonymous") {
+                try await until { self.status.text == "未登录" }
+                fake.diagnostic = { host in
+                    // Only a host already validated by Route.scan, never a URL.
+                    try? Data(host.utf8).write(to: root.appendingPathComponent("api-host"), options: .atomic)
+                }
+                fake.anonymous = true
+                try await tap(.web)
+                return
+            }
             if args.contains("initial") {
                 try await shot("01-trial", "锁屏再解锁")
                 guard let app = UIApplication.shared.delegate as? App else { throw Failure.invalid }
@@ -43,9 +53,12 @@ extension Page {
             } else if args.contains("backgroundOnly") {
                 try await shot("01b-missing-cover", "锁屏再解锁")
                 guard let app = UIApplication.shared.delegate as? App else { throw Failure.invalid }
+                guard let memory = flow.vault.store as? Memory else { throw Failure.invalid }
+                memory.rejectMarker = true
                 app.applicationWillResignActive(.shared)
                 app.applicationDidEnterBackground(.shared)
-                guard app.covered else { throw Failure.invalid }
+                guard app.covered, memory.state == "trial0" else { throw Failure.invalid }
+                memory.rejectMarker = false
                 app.applicationDidBecomeActive(.shared)
                 guard !app.covered, status.text == "请划掉重开", stack.arrangedSubviews.count == 2 else {
                     throw Failure.invalid

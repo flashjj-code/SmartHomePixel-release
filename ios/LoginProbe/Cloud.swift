@@ -10,6 +10,7 @@ import CryptoKit
 protocol Cloud {
     func preflight() async throws
     func start() async throws -> (URL, URL)
+    func browserPage(for scan: URL) async throws -> URL
     func poll(_ url: URL) async throws -> JSON
     func exchange(_ reply: JSON, previous: Session?) async throws -> Session
     func inspect(_ data: Session) async throws -> Counts
@@ -68,7 +69,6 @@ func checkChallenge(_ verified: Bool?, error: Error?) throws {
     guard verified else { throw Failure.trust }
 }
 
-#if !targetEnvironment(simulator)
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -186,15 +186,45 @@ final class LiveCloud: Cloud {
     }
 
     func start() async throws -> (URL, URL) {
+        #if targetEnvironment(simulator)
+        // The isolated UI check has no account, device ID, credentials or cookie jar.
+        let reply = try await send(URL(string: account + "/pass/serviceLogin?_json=true&sid=mijia&_locale=zh_CN")!)
+        #else
         base = ["ua": ua, "deviceId": String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()]
         let reply = try await login(base)
+        #endif
         guard let location = reply["location"] as? String,
               let query = URLComponents(string: location)?.percentEncodedQuery, !query.isEmpty,
               let url = URL(string: account + "/longPolling/loginUrl?" + query +
                 "&theme=&bizDeviceType=&_hasLogo=false&_qrsize=240&_dc=" + String(Int(Date().timeIntervalSince1970 * 1000)))
             else { throw Failure.invalid }
         let pair = try await send(url)
-        return try (Route.browser.checked(pair["loginUrl"]), Route.poll.checked(pair["lp"]))
+        return try (Route.scan.checked(pair["loginUrl"]), Route.poll.checked(pair["lp"]))
+    }
+
+    private func anonymous(_ url: URL, accept: String) async throws -> (HTTPURLResponse, Data) {
+        try Task.checkCancellation()
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.httpShouldHandleCookies = false
+        let client = URLSession(configuration: config(), delegate: NoRedirect(), delegateQueue: nil)
+        defer { client.invalidateAndCancel() }
+        let response: URLResponse, bytes: Data
+        do { (bytes, response) = try await client.data(for: request) }
+        catch { throw Failure.disconnected }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse, http.url?.absoluteString == url.absoluteString,
+              !(300..<400).contains(http.statusCode) else { throw Failure.unsafe }
+        return (http, bytes)
+    }
+
+    func browserPage(for scan: URL) async throws -> URL {
+        let api = try Route.scan.checked(scan.absoluteString)
+        let (response, body) = try await anonymous(api, accept: "application/json")
+        let target = try BrowserEntry.resolve(api, status: response.statusCode, mime: response.mimeType ?? "", body: body)
+        let (page, document) = try await anonymous(target, accept: "text/html")
+        try BrowserEntry.checkDocument(status: page.statusCode, mime: page.mimeType ?? "", body: document)
+        return target
     }
 
     func poll(_ url: URL) async throws -> JSON {
@@ -244,4 +274,3 @@ final class LiveCloud: Cloud {
         }
     }
 }
-#endif
