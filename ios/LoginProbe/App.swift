@@ -161,7 +161,12 @@ final class Page: UIViewController, SFSafariViewControllerDelegate {
 
     func safariViewController(_ controller: SFSafariViewController, initialLoadDidRedirectTo url: URL) {
         guard controller === browser else { return }
-        if (try? BrowserEntry.page(url.absoluteString)) == nil { flow.rejectRedirect() }
+        if (try? BrowserEntry.page(url.absoluteString)) == nil {
+            #if targetEnvironment(simulator)
+            AuditStep.emit(.safariRedirect)
+            #endif
+            flow.rejectRedirect()
+        }
     }
 
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) {

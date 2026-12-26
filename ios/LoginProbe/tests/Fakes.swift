@@ -1,5 +1,44 @@
 import Foundation
 
+// Test-only closed vocabulary. Do not accept raw text in the diagnostic sink.
+enum AuditStep: String, CaseIterable {
+    case begin, duplicate, serviceRedirect, addressRedirect, scanInvalid, pollInvalid
+    case scanRequest, scanRedirect, scanResponseMismatch, scanResponseInvalid
+    case regionalLocation, otherLocation, locationShape, roundMismatch
+    case pageRequest, pageRedirect, pageResponseMismatch, pageNotHTML
+    case safari, safariRedirect
+
+    static func emit(_ stage: Self) {
+        #if targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.arguments.contains("anonymous") else { return }
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? Data(stage.rawValue.utf8).write(to: root.appendingPathComponent("audit-stage"), options: .atomic)
+        #endif
+    }
+
+    static func redirect(_ status: Int, at stage: Self) -> Self? {
+        (300..<400).contains(status) ? stage : nil
+    }
+
+    static func pairFailure(_ pair: JSON) -> Self? {
+        guard (try? Route.scan.checked(pair["loginUrl"])) != nil else { return .scanInvalid }
+        guard (try? Route.poll.checked(pair["lp"])) != nil else { return .pollInvalid }
+        return nil
+    }
+
+    static func locationFailure(_ body: Data, reason: Failure) -> Self {
+        if reason == .unbound { return .roundMismatch }
+        guard reason == .unsafe, let object = try? decode(body),
+              let raw = object["location"] as? String,
+              let host = URLComponents(string: raw)?.host else { return .scanResponseInvalid }
+        if host == "account.xiaomi.com" { return .locationShape }
+        if host.range(of: #"^(?:ak|c[0-9]+)\.account\.xiaomi\.com$"#, options: .regularExpression) != nil {
+            return .regionalLocation
+        }
+        return .otherLocation
+    }
+}
+
 final class Memory: Storage {
     var values = Session()
     #if targetEnvironment(simulator)
@@ -72,8 +111,9 @@ final class FakeCloud: Cloud {
     func start() async throws -> (URL, URL) {
         #if targetEnvironment(simulator)
         if anonymous {
-            guard !started else { throw Failure.unsafe }
+            guard !started else { AuditStep.emit(.duplicate); throw Failure.unsafe }
             started = true
+            AuditStep.emit(.begin)
             let pair = try await live.start()
             diagnostic(pair.0.host ?? "unknown")
             return pair
@@ -89,7 +129,9 @@ final class FakeCloud: Cloud {
     func browserPage(for scan: URL) async throws -> URL {
         #if targetEnvironment(simulator)
         if anonymous {
+            AuditStep.emit(.scanRequest)
             let page = try await live.browserPage(for: scan)
+            AuditStep.emit(.safari)
             let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             try? Data().write(to: root.appendingPathComponent("page-validated"))
             return page

@@ -56,6 +56,9 @@ def scenario(case):
                 if not permit.exists():
                     return json.dumps([{"AXLabel": "未登录"}, {"AXLabel": "浏览页登录"}, {"AXLabel": "保存登录码"}]).encode()
                 (folder / "loaded").touch()
+                (folder / "audit-stage").write_text("regionalLocation" if case == "race" else "safari")
+                if case == "race":
+                    return json.dumps([{"AXLabel": "地址异常，停止验证"}]).encode()
                 if case == "late-error":
                     raise OSError()
                 if case == "json":
@@ -83,7 +86,9 @@ def scenario(case):
         assert "fixture" not in log.getvalue()
         if case in ("reader-error", "ocr-error"):
             assert code == 2 and "not-run" in log.getvalue() and not permit.exists()
-        elif case in ("json", "late-error"):
+        elif case in ("json", "late-error", "race"):
+            if case == "race":
+                assert "regionalLocation" in log.getvalue()
             assert code == 1 and "failed" in log.getvalue() and permit.exists()
             assert True not in captures
         else:
@@ -92,6 +97,6 @@ def scenario(case):
         assert destination.exists() == (case == "ok")
 
 
-for case in ("reader-error", "ocr-error", "json", "late-error", "ok"):
+for case in ("reader-error", "ocr-error", "json", "late-error", "race", "ok"):
     scenario(case)
 print("PASS offline audit states")

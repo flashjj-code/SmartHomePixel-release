@@ -145,6 +145,11 @@ final class LiveCloud: Cloud {
         catch { throw Failure.disconnected }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, bytes.count <= 16_777_216 else { throw Failure.invalid }
+        #if targetEnvironment(simulator)
+        if let stage = AuditStep.redirect(http.statusCode, at: url.path == "/pass/serviceLogin" ? .serviceRedirect : .addressRedirect) {
+            AuditStep.emit(stage)
+        }
+        #endif
         if (300..<400).contains(http.statusCode) { throw Failure.unsafe }
         if http.statusCode == 401 && key != nil { throw Failure.auth }
         guard http.statusCode == 200 else { throw Failure.rejected }
@@ -199,6 +204,9 @@ final class LiveCloud: Cloud {
                 "&theme=&bizDeviceType=&_hasLogo=false&_qrsize=240&_dc=" + String(Int(Date().timeIntervalSince1970 * 1000)))
             else { throw Failure.invalid }
         let pair = try await send(url)
+        #if targetEnvironment(simulator)
+        if let stage = AuditStep.pairFailure(pair) { AuditStep.emit(stage) }
+        #endif
         return try (Route.scan.checked(pair["loginUrl"]), Route.poll.checked(pair["lp"]))
     }
 
@@ -213,6 +221,14 @@ final class LiveCloud: Cloud {
         do { (bytes, response) = try await client.data(for: request) }
         catch { throw Failure.disconnected }
         try Task.checkCancellation()
+        #if targetEnvironment(simulator)
+        if let result = response as? HTTPURLResponse,
+           let stage = AuditStep.redirect(result.statusCode, at: accept == "text/html" ? .pageRedirect : .scanRedirect) {
+            AuditStep.emit(stage)
+        } else if response.url?.absoluteString != url.absoluteString {
+            AuditStep.emit(accept == "text/html" ? .pageResponseMismatch : .scanResponseMismatch)
+        }
+        #endif
         guard let http = response as? HTTPURLResponse, http.url?.absoluteString == url.absoluteString,
               !(300..<400).contains(http.statusCode) else { throw Failure.unsafe }
         return (http, bytes)
@@ -221,9 +237,26 @@ final class LiveCloud: Cloud {
     func browserPage(for scan: URL) async throws -> URL {
         let api = try Route.scan.checked(scan.absoluteString)
         let (response, body) = try await anonymous(api, accept: "application/json")
-        let target = try BrowserEntry.resolve(api, status: response.statusCode, mime: response.mimeType ?? "", body: body)
+        let target: URL
+        do {
+            target = try BrowserEntry.resolve(api, status: response.statusCode, mime: response.mimeType ?? "", body: body)
+        } catch {
+            #if targetEnvironment(simulator)
+            AuditStep.emit(AuditStep.locationFailure(body, reason: error as? Failure ?? .invalid))
+            #endif
+            throw error
+        }
+        #if targetEnvironment(simulator)
+        AuditStep.emit(.pageRequest)
+        #endif
         let (page, document) = try await anonymous(target, accept: "text/html")
-        try BrowserEntry.checkDocument(status: page.statusCode, mime: page.mimeType ?? "", body: document)
+        do { try BrowserEntry.checkDocument(status: page.statusCode, mime: page.mimeType ?? "", body: document) }
+        catch {
+            #if targetEnvironment(simulator)
+            AuditStep.emit(.pageNotHTML)
+            #endif
+            throw error
+        }
         return target
     }
 

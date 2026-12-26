@@ -170,6 +170,22 @@ class Progress:
     permitted = False
 
 
+REJECTIONS = {
+    "duplicate", "serviceRedirect", "addressRedirect", "scanInvalid", "pollInvalid",
+    "scanRedirect", "scanResponseMismatch", "scanResponseInvalid", "regionalLocation",
+    "otherLocation", "locationShape", "roundMismatch", "pageRedirect", "pageResponseMismatch",
+    "pageNotHTML", "safariRedirect"
+}
+
+
+def read_stage(folder):
+    path = folder / "audit-stage"
+    if not path.exists():
+        return "pending"
+    value = path.read_text()
+    return value if value in REJECTIONS | {"begin", "scanRequest", "pageRequest", "safari"} else "unknown"
+
+
 def audit(progress):
     axe, device, folder, helper, destination = sys.argv[1:]
     folder = Path(folder)
@@ -178,7 +194,7 @@ def audit(progress):
     bundle = "com.smarthomepixel.loginprobe"
     progress.stage = "isolation"
     if any((folder / name).exists() for name in ("reader-ready", "reader-permit", "request-possible",
-                                                "loaded", "api-host", "page-validated")):
+                                                "loaded", "api-host", "page-validated", "audit-stage")):
         return "stale-run"
     progress.stage = "terminate-fixture"
     execute(simctl + ["terminate", device, bundle])
@@ -234,6 +250,11 @@ def audit(progress):
     printed = False
     while time.monotonic() < end:
         time.sleep(2)
+        loaded = (folder / "loaded").exists()
+        progress.stage = "rendered-ax" if loaded else "waiting-ax"
+        outcome = classify(inspect(axe, device, loaded))
+        # Re-read after AX: the app may have completed while the reader ran.
+        stage = read_stage(folder)
         if not printed and (folder / "api-host").exists():
             host = (folder / "api-host").read_text()
             if re.fullmatch(r"(?:(?:ak|c[0-9]{1,3})\.)?account\.xiaomi\.com", host):
@@ -242,13 +263,14 @@ def audit(progress):
         if (folder / "page-validated").exists() and not (folder / "reported").exists():
             print("Round match and HTML preflight passed: account.xiaomi.com")
             (folder / "reported").touch()
-        loaded = (folder / "loaded").exists()
-        progress.stage = "rendered-ax" if loaded else "waiting-ax"
-        outcome = classify(inspect(axe, device, loaded))
-        if outcome in {"json", "unsafe", "not-bound", "not-html", "unexpected", "offline",
+        if stage in REJECTIONS:
+            return stage
+        if outcome == "unsafe":
+            return "unconfirmed-ax-rejection"
+        if outcome in {"json", "not-bound", "not-html", "unexpected", "offline",
                        "refused", "sensitive", "timeout", "qr-visible"}:
             return outcome
-        if loaded and outcome == "controls":
+        if loaded and stage == "safari" and outcome == "controls":
             progress.stage = "repeat-ax"
             time.sleep(1)
             if classify(inspect(axe, device, True)) != "controls":
@@ -278,6 +300,14 @@ def main():
         result = "invalid-output"
     except Exception:
         result = "unexpected-error"
+    if progress.permitted:
+        try:
+            stage = read_stage(Path(sys.argv[3]))
+            print("Anonymous phase:", stage, flush=True)
+            if stage in REJECTIONS:
+                result = stage
+        except OSError:
+            result = "unreadable-phase"
     state = "not-run" if not progress.permitted else "failed"
     if result == "verified" and progress.permitted and Path(sys.argv[-1]).is_file():
         state = "verified"

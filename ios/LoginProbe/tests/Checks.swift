@@ -228,8 +228,32 @@ struct Checks {
         print("PASS testBrowserIsolation")
     }
 
+    static func testAuditStages() throws {
+        for stage: AuditStep in [.serviceRedirect, .addressRedirect, .scanRedirect, .pageRedirect] {
+            check(AuditStep.redirect(302, at: stage) == stage)
+            check(AuditStep.redirect(200, at: stage) == nil)
+        }
+        var pair: JSON = [:]
+        check(AuditStep.pairFailure(pair) == .scanInvalid)
+        pair["loginUrl"] = BrowserEntry.origin + "/longPolling/login"
+        check(AuditStep.pairFailure(pair) == .pollInvalid)
+        pair["lp"] = "https://lp.account.xiaomi.com/lp/"
+        check(AuditStep.pairFailure(pair) == nil)
+        for (host, expected) in [("ak.account.xiaomi.com", AuditStep.regionalLocation),
+                                 ("c3.account.xiaomi.com", .regionalLocation),
+                                 ("account.xiaomi.com.invalid", .otherLocation),
+                                 ("account.xiaomi.com", .locationShape)] {
+            let body = try JSONSerialization.data(withJSONObject: ["location": "https://" + host + "/"])
+            check(AuditStep.locationFailure(body, reason: .unsafe) == expected)
+        }
+        check(AuditStep.locationFailure(Data(), reason: .unbound) == .roundMismatch)
+        check(AuditStep.locationFailure(Data(), reason: .invalid) == .scanResponseInvalid)
+        print("PASS testAuditStages")
+    }
+
     @MainActor
     static func main() async throws {
+        try testAuditStages()
         try await testBrowserIsolation()
         try testChallengeMapping()
         try await testStoppedLogout()
