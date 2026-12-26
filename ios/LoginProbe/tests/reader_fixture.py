@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from browser_audit import classify, execute, inspect
+from browser_audit import capture_png, classify, execute, inspect
 
 FORM = b"""<!doctype html><html lang="en"><head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -82,7 +82,7 @@ def run():
             else:
                 require(result == "controls")
                 stage = "fixture-screenshot-pipe"
-                image = execute(["xcrun", "simctl", "io", device, "screenshot", "--type=png", "-"])
+                image, transport = capture_png(device, fixture=True)
                 require(image.startswith(b"\x89PNG"))
                 stage = "fixture-vision-crop"
                 safe = execute([helper], image)
@@ -93,6 +93,7 @@ def run():
         server.shutdown()
         stage = "negative-check"
         require(negative_blocked)
+        Path(helper).with_suffix(".pipe").write_text(transport)
 
 
 if __name__ == "__main__":

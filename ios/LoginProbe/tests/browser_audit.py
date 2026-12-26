@@ -84,6 +84,41 @@ def execute(args, data=None):
                           timeout=timeout, check=True).stdout
 
 
+def png_bytes(stream):
+    # Ignore simulator status lines around the image, not incomplete images.
+    signature = b"\x89PNG\r\n\x1a\n"
+    trailer = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
+    start = stream.find(signature)
+    end = stream.find(trailer, max(0, start))
+    if start < 0 or end < 0:
+        raise ValueError()
+    return stream[start:end + len(trailer)]
+
+
+def capture_png(device, fixture=False):
+    # The simulator may print text before the PNG. Use no writable working
+    # directory or regular output file, even if a tool treats '-' literally.
+    choices = ["-", "/dev/stdout", "/dev/fd/1"] if fixture else [os.environ["CAPTURE_PIPE"]]
+    for output in choices:
+        if output not in ("-", "/dev/stdout", "/dev/fd/1"):
+            raise ValueError()
+        command = ["xcrun", "simctl", "io", device, "screenshot", "--type=png", output]
+        proc = subprocess.run(command, cwd="/System/Library", capture_output=True, timeout=60)
+        if not proc.returncode:
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    image = png_bytes(stream)
+                    if fixture:
+                        print("Fixture image pipe verified", choices.index(output), flush=True)
+                    return image, output
+                except ValueError:
+                    continue
+        if fixture:
+            print("Pipe unavailable", choices.index(output), proc.returncode,
+                  "bytes" if proc.stdout else "empty", flush=True)
+    raise ValueError()
+
+
 def inspect(axe, device, web=False, fixture=False):
     command = [axe, "describe-ui", "--udid", device]
     modes = [("minimal", ["--minimal-keys"]), ("native", [])]
@@ -142,7 +177,6 @@ def audit(progress):
     folder = Path(folder)
     # Verify the reader and stdout-only screenshot transport before the single launch.
     simctl = ["xcrun", "simctl"]
-    capture = simctl + ["io", device, "screenshot", "--type=png", "-"]
     bundle = "com.smarthomepixel.loginprobe"
     progress.stage = "isolation"
     if any((folder / name).exists() for name in ("reader-ready", "reader-permit", "request-possible",
@@ -167,7 +201,7 @@ def audit(progress):
     progress.stage = "web-reader"
     inspect(axe, device)
     progress.stage = "screenshot-pipe"
-    fixture = execute(capture)
+    fixture, _ = capture_png(device)
     if not fixture.startswith(b"\x89PNG"):
         return "capture-unavailable"
     progress.stage = "ocr"
@@ -206,7 +240,7 @@ def audit(progress):
                 return "unstable"
             # Bytes stay in pipes. The helper emits only verified static label crops.
             try:
-                safe = execute([helper], execute(capture))
+                safe = execute([helper], capture_png(device)[0])
             except subprocess.SubprocessError:
                 return "controls-crop-withheld"
             if not safe.startswith(b"\x89PNG") or classify(inspect(axe, device, True)) != "controls":
