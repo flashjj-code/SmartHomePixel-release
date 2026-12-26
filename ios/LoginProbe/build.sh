@@ -18,6 +18,8 @@ if [[ "${ANONYMOUS_CHECK:-false}" == true || "${READER_ONLY:-false}" == true ]];
     codesign --force --sign - --timestamp=none "$out/reader/$component"
     codesign --verify --strict "$out/reader/$component"
   done
+  # Keep the accessibility helper and simctl on the same installed Xcode.
+  sudo xcode-select -s "$DEVELOPER_DIR"
   "$out/reader/axe" --version | grep -q '2.3.0'
   echo "Reader signatures and startup verified"
 fi
@@ -53,6 +55,7 @@ if [[ "${ANONYMOUS_CHECK:-false}" == true || "${READER_ONLY:-false}" == true ]];
     tests/ReaderProbe.swift -o "$fixture/ReaderProbe"
   codesign -s - --force "$fixture"
   xcrun simctl install "$device" "$fixture"
+  open -g "$DEVELOPER_DIR/Applications/Simulator.app" --args -CurrentDeviceUDID "$device" >/dev/null 2>&1
   echo "Local-only Safari fixtures. Anonymous request not started."
   python3 -B tests/reader_fixture.py "$out/reader/axe" "$device" "$out/crop"
   xcrun simctl uninstall "$device" com.smarthomepixel.readerfixture

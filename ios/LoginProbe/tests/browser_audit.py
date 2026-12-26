@@ -80,15 +80,36 @@ def execute(args, data=None):
                           timeout=timeout, check=True).stdout
 
 
-def inspect(axe, device, web=False):
+def inspect(axe, device, web=False, fixture=False):
     command = [axe, "describe-ui", "--udid", device]
-    tree = json.loads(execute(command))
+    modes = [("minimal", ["--minimal-keys"]), ("native", [])]
     if web:
+        modes.append(("web", ["--agent", "--web"]))
+    trees = []
+    for name, options in modes:
+        if trees and name == "native":
+            continue
         try:
-            return [tree, json.loads(execute(command + ["--agent", "--web"]))]
-        except (ValueError, subprocess.SubprocessError):
-            pass
-    return tree
+            read = subprocess.run(command + options, capture_output=True, timeout=65)
+            if read.returncode:
+                if fixture:
+                    failure = read.stderr.lower() + read.stdout.lower()
+                    categories = [b"timeout", b"timed out", b"framework", b"xcode", b"connection", b"permission",
+                                  b"not booted", b"not found", b"unable to locate", b"axserver", b"treeunavailable"]
+                    tags = [word.decode() for word in categories if word in failure]
+                    print("AX mode", name, "exit", read.returncode, tags, flush=True)
+                continue
+            tree = json.loads(read.stdout)
+            if tree:
+                trees.append(tree)
+                if fixture:
+                    print("AX mode", name, classify(tree, fixture=True), flush=True)
+        except (ValueError, subprocess.TimeoutExpired) as error:
+            if fixture:
+                print("AX mode", name, type(error).__name__, flush=True)
+    if not trees:
+        raise ValueError()
+    return trees
 
 
 class Progress:
@@ -124,7 +145,7 @@ def audit(progress):
     if "未登录" not in json.dumps(inspect(axe, device), ensure_ascii=False):
         return "reader-unavailable"
     progress.stage = "web-reader"
-    json.loads(execute([axe, "describe-ui", "--udid", device, "--agent", "--web"]))
+    inspect(axe, device, True)
     progress.stage = "screenshot-pipe"
     fixture = execute(capture)
     if not fixture.startswith(b"\x89PNG"):

@@ -54,7 +54,9 @@ def scenario(case):
                 return b"\x89PNGsafe"
             return b""
         args = ["audit", "axe", "device", str(folder), "helper", str(destination)]
-        with patch.object(audit, "execute", fake_execute), patch.object(audit.time, "sleep"), \
+        def fake_inspect(*args):
+            return json.loads(fake_execute(["describe-ui"]))
+        with patch.object(audit, "execute", fake_execute), patch.object(audit, "inspect", fake_inspect), patch.object(audit.time, "sleep"), \
              patch.object(audit.sys, "argv", args), patch.dict(os.environ, ANONYMOUS_CHECK="true", READER_VERIFIED="true"), \
              contextlib.redirect_stdout(io.StringIO()) as log:
             code = audit.main()

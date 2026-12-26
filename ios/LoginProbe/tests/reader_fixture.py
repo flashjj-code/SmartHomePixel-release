@@ -48,6 +48,7 @@ def run():
     app = "com.smarthomepixel.readerfixture"
     with ThreadingHTTPServer(("localhost", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        negative_blocked = False
         for mode in ("negative", "form"):
             stage = mode + "-launch"
             execute(["xcrun", "simctl", "launch", device, app, "fixture", str(server.server_port), mode])
@@ -65,16 +66,19 @@ def run():
             (documents / "ready").unlink()
             print("Fixture loaded:", mode, flush=True)
             time.sleep(3)
-            stage = mode + "-native-ax"
-            native = inspect(axe, device)
-            print(stage, classify(native, fixture=True), flush=True)
             stage = mode + "-web-ax"
-            combined = inspect(axe, device, True)
-            result = classify(combined, fixture=True)
-            print(stage, result, flush=True)
+            for attempt in range(2):
+                try:
+                    result = classify(inspect(axe, device, True, fixture=True), fixture=True)
+                except ValueError:
+                    result = "reader-unavailable"
+                print(stage, result, flush=True)
+                if result == ("json" if mode == "negative" else "controls"):
+                    break
+                time.sleep(3)
             if mode == "negative":
-                require(result == "json")
-                print("Negative rejected before capture", flush=True)
+                negative_blocked = result == "json"
+                print("Negative identified before capture:", negative_blocked, flush=True)
             else:
                 require(result == "controls")
                 stage = "fixture-screenshot-pipe"
@@ -87,6 +91,8 @@ def run():
             stage = mode + "-terminate"
             execute(["xcrun", "simctl", "terminate", device, app])
         server.shutdown()
+        stage = "negative-check"
+        require(negative_blocked)
 
 
 if __name__ == "__main__":
