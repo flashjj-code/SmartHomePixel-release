@@ -13,6 +13,13 @@ if [[ "${ANONYMOUS_CHECK:-false}" == true || "${READER_ONLY:-false}" == true ]];
   echo "557bdd7b2b97e1f84ec316e45ab5614f00f37b43f20283a23a50173d039d6c8e  $out/reader.tgz" | shasum -a 256 -c - >/dev/null
   tar -xzf "$out/reader.tgz" -C "$out/reader"
   test -x "$out/reader/axe"
+  # Reproduce the publisher's Homebrew post-install step on the verified archive.
+  for component in Frameworks/FBControlCore.framework Frameworks/FBSimulatorControl.framework axe; do
+    codesign --force --sign - --timestamp=none "$out/reader/$component"
+    codesign --verify --strict "$out/reader/$component"
+  done
+  "$out/reader/axe" --version | grep -q '2.3.0'
+  echo "Reader signatures and startup verified"
 fi
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 "${core[@]}" tests/Fakes.swift tests/Checks.swift -o "$out/checks"
 "$out/checks"
