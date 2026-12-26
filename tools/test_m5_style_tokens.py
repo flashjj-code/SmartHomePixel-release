@@ -1,14 +1,21 @@
 """Compare capture UI color declarations to the ratified style A tokens."""
 import re
-import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STYLE = ROOT / "app/ui/capture/capture_style.gd"
-SOURCE = subprocess.check_output(
-    ["git", "show", "630f488:docs/design/UI-DESIGN-TOKENS.md"], cwd=ROOT, encoding="utf-8",
-)
-day = dict(re.findall(r"\| `--c-([a-z-]+)` \| `(#[0-9a-f]{6})`", SOURCE))
+# Day colors from the release design tokens. Keep independent of the implementation.
+day = {
+    "stage-bg": "#161b27",
+    "surface": "#f7efe0",
+    "surface-sunken": "#d9ccb6",
+    "ink": "#3a281b",
+    "ink-sub": "#6b5240",
+    "line": "#5a3d27",
+    "accent": "#a5621d",
+    "on-accent": "#fff8ec",
+    "focus": "#4da3ff",
+}
 names = {
     "STAGE": "stage-bg", "SURFACE": "surface", "SUNKEN": "surface-sunken",
     "INK": "ink", "SECONDARY": "ink-sub", "LINE": "line", "ACCENT": "accent",
