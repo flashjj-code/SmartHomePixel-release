@@ -1,0 +1,31 @@
+name: iOS unsigned IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  login-probe:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ios/LoginProbe
+          sparse-checkout-cone-mode: false
+      - name: Test, walk simulator and package login probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)/Contents/Developer"
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          bash ios/LoginProbe/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: login-probe
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/login-probe/screens/*.png
+            ${{ runner.temp }}/login-probe/LoginProbe-unsigned.ipa

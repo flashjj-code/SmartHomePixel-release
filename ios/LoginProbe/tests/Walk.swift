@@ -1,0 +1,91 @@
+#if targetEnvironment(simulator)
+import UIKit
+
+extension Page {
+    func walk() async {
+        let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        func until(_ predicate: () -> Bool) async throws {
+            for _ in 0..<150 {
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw Failure.expired
+        }
+        func tap(_ key: Flow.Button) async throws {
+            try await until { self.stack.arrangedSubviews.contains { $0.accessibilityIdentifier == key.rawValue } }
+            view.layoutIfNeeded()
+            guard let button = stack.arrangedSubviews.first(where: { $0.accessibilityIdentifier == key.rawValue }) as? UIButton,
+                  button.isEnabled, button.window != nil, button.bounds.height >= 44,
+                  button.hitTest(CGPoint(x: button.bounds.midX, y: button.bounds.midY), with: nil) != nil
+                else { throw Failure.invalid }
+            button.sendActions(for: .primaryActionTriggered)
+        }
+        func shot(_ name: String, _ expected: String) async throws {
+            try await until { self.status.text?.contains(expected) == true }
+            try await Task.sleep(for: .milliseconds(300))
+            view.layoutIfNeeded()
+            guard let window = view.window, window.safeAreaLayoutGuide.layoutFrame.contains(stack.convert(stack.bounds, to: window).insetBy(dx: 1, dy: 1)) else { throw Failure.invalid }
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            guard let png = image.pngData() else { throw Failure.invalid }
+            try png.write(to: root.appendingPathComponent(name + ".png"), options: .atomic)
+        }
+        do {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("initial") {
+                try await shot("01-trial", "请划掉")
+            } else if args.contains("login") {
+                try await tap(.unlock)
+                try await shot("02-entry", "未登录")
+                fake.held = true
+                try await tap(.web)
+                try await until { self.fake.pending != nil }
+                try await shot("03-wait", "等待确认")
+                guard let app = UIApplication.shared.delegate as? App else { throw Failure.invalid }
+                app.applicationWillResignActive(.shared)
+                guard app.covered, !flow.active else { throw Failure.invalid }
+                app.applicationDidBecomeActive(.shared)
+                guard !app.covered, flow.active else { throw Failure.invalid }
+                try await tap(.cancel)
+                fake.release()
+                try await shot("04-cancel", "已取消")
+                guard fake.exchanges == 0 else { throw Failure.invalid }
+                fake.error = .disconnected
+                try await tap(.web)
+                try await shot("05-offline", "连接中断")
+                fake.error = nil
+                try await tap(.web)
+                try await shot("06-browser", "已登录")
+                try await tap(.logout)
+                try await tap(.retry)
+                try await tap(.unlock)
+                try await tap(.confirm)
+                try await shot("07-consent", "可能同步")
+                try await tap(.cancel)
+                try await tap(.confirm)
+                try await tap(.photo)
+                try await shot("08-photo", "已登录")
+                guard fake.exchanges == 2, fake.reads == 2 else { throw Failure.invalid }
+            } else if args.contains("restore") {
+                try await shot("09-restored", "已恢复")
+                guard fake.exchanges == 0, fake.reads == 1 else { throw Failure.invalid }
+                guard let memory = flow.vault.store as? Memory else { throw Failure.invalid }
+                memory.broken = "active"
+                try await tap(.logout)
+                try await shot("10-blocked", "未完成")
+                memory.broken = nil
+                try await tap(.clean)
+                try await shot("10-logout", "已退出")
+            } else if args.contains("empty") {
+                try await shot("11-empty", "请划掉")
+                guard fake.reads == 0 else { throw Failure.invalid }
+            } else if args.contains("verified") {
+                try await shot("12-verified", "本机检查通过")
+                guard fake.reads == 0 else { throw Failure.invalid }
+            } else { throw Failure.invalid }
+            try Data().write(to: root.appendingPathComponent("done"))
+        } catch { try? Data().write(to: root.appendingPathComponent("failed")) }
+    }
+}
+#endif
