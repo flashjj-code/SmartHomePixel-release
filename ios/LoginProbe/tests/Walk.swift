@@ -34,9 +34,14 @@ extension Page {
         do {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("initial") {
-                try await shot("01-trial", "请划掉")
+                try await shot("01-trial", "锁屏再解锁")
+                guard let app = UIApplication.shared.delegate as? App else { throw Failure.invalid }
+                app.applicationWillResignActive(.shared)
+                app.applicationDidEnterBackground(.shared)
+                app.applicationProtectedDataWillBecomeUnavailable(.shared)
+                guard app.covered else { throw Failure.invalid }
+                app.applicationDidBecomeActive(.shared)
             } else if args.contains("login") {
-                try await tap(.unlock)
                 try await shot("02-entry", "未登录")
                 fake.held = true
                 try await tap(.web)
@@ -59,7 +64,6 @@ extension Page {
                 try await shot("06-browser", "已登录")
                 try await tap(.logout)
                 try await tap(.retry)
-                try await tap(.unlock)
                 try await tap(.confirm)
                 try await shot("07-consent", "可能同步")
                 try await tap(.cancel)
@@ -78,10 +82,7 @@ extension Page {
                 try await tap(.clean)
                 try await shot("10-logout", "已退出")
             } else if args.contains("empty") {
-                try await shot("11-empty", "请划掉")
-                guard fake.reads == 0 else { throw Failure.invalid }
-            } else if args.contains("verified") {
-                try await shot("12-verified", "本机检查通过")
+                try await shot("11-empty", "未登录")
                 guard fake.reads == 0 else { throw Failure.invalid }
             } else { throw Failure.invalid }
             try Data().write(to: root.appendingPathComponent("done"))

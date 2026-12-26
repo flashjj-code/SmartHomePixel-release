@@ -58,6 +58,16 @@ func transform(_ input: Data, key: Data) -> Data {
     return output
 }
 
+// The delegate cancels intentionally after examining the chain.
+func checkChallenge(_ verified: Bool?, error: Error?) throws {
+    if let code = (error as? URLError)?.code,
+       [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost].contains(code) {
+        throw Failure.disconnected
+    }
+    guard let verified else { throw Failure.disconnected }
+    guard verified else { throw Failure.trust }
+}
+
 #if !targetEnvironment(simulator)
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -69,17 +79,16 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sen
 import Security
 // Negative control on the same server chain, without contacting another site.
 private final class TrustCheck: NSObject, URLSessionDelegate, @unchecked Sendable {
-    private(set) var verified = false
+    private(set) var verified: Bool?
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if let trust = challenge.protectionSpace.serverTrust,
-           SecTrustEvaluateWithError(trust, nil),
-           let chain = SecTrustCopyCertificateChain(trust) {
-            var bad: SecTrust?
-            if SecTrustCreateWithCertificates(chain, SecPolicyCreateSSL(true, "mismatch.invalid" as CFString), &bad) == errSecSuccess,
-               let bad, !SecTrustEvaluateWithError(bad, nil) { verified = true }
-        }
-        completionHandler(.cancelAuthenticationChallenge, nil)
+        defer { completionHandler(.cancelAuthenticationChallenge, nil) }
+        guard let trust = challenge.protectionSpace.serverTrust else { return }
+        guard SecTrustEvaluateWithError(trust, nil) else { verified = false; return }
+        guard let chain = SecTrustCopyCertificateChain(trust) else { return }
+        var bad: SecTrust?
+        if SecTrustCreateWithCertificates(chain, SecPolicyCreateSSL(true, "mismatch.invalid" as CFString), &bad) == errSecSuccess,
+           let bad { verified = !SecTrustEvaluateWithError(bad, nil) }
     }
 }
 #endif
@@ -107,10 +116,11 @@ final class LiveCloud: Cloud {
         c.timeoutIntervalForRequest = 12
         let client = URLSession(configuration: c, delegate: check, delegateQueue: .main)
         defer { client.invalidateAndCancel() }
-        _ = try? await client.data(from: URL(string: account)!)
-        guard check.verified else { throw Failure.trust }
+        do { _ = try await client.data(from: URL(string: account)!) }
+        catch { return try checkChallenge(check.verified, error: error) }
+        try checkChallenge(check.verified, error: nil)
         #else
-        throw Failure.trust
+        throw Failure.disconnected
         #endif
     }
 
@@ -131,7 +141,7 @@ final class LiveCloud: Cloud {
         defer { client.invalidateAndCancel() }
         let bytes: Data, response: URLResponse
         do { (bytes, response) = try await client.data(for: request) }
-        catch URLError.timedOut { throw Failure.expired }
+        catch URLError.timedOut { throw timeout == 125 ? Failure.expired : Failure.disconnected }
         catch { throw Failure.disconnected }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, bytes.count <= 16_777_216 else { throw Failure.invalid }

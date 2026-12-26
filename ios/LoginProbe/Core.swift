@@ -12,7 +12,7 @@ enum Failure: String, Error {
     case disconnected = "连接中断，请重新开始"
     case expired = "等待超时"
     case auth = "登录失效"
-    case empty = "没有读到属性"
+    case empty = "暂无可读灯"
     case locked = "请解锁后重试"
     case signing = "请检查签名权限"
     case storage = "本机存储失败"
@@ -87,7 +87,7 @@ func inventory(_ query: (ReadAPI, JSON) async throws -> Any) async throws -> Cou
     guard let root = result as? JSON, try !more(root), let homes = root["homelist"] as? [JSON]
         else { throw Failure.invalid }
     var counts = Counts()
-    var families = Set<Int>(), devices = Set<String>()
+    var families = Set<Int>(), sampled = Set<String>()
     var sample = [JSON]()
     for home in homes {
         guard let id = Int(try identifier(home["id"])), let owner = Int(try identifier(home["uid"])),
@@ -99,7 +99,7 @@ func inventory(_ query: (ReadAPI, JSON) async throws -> Any) async throws -> Cou
         }
         counts.homes += 1
         counts.rooms += rooms.count
-        var cursor = "", visited = Set<String>()
+        var cursor = "", visited = Set<String>(), devices = Set<String>()
         repeat {
             try Task.checkCancellation()
             guard visited.count < 100, visited.insert(cursor).inserted else { throw Failure.invalid }
@@ -110,11 +110,11 @@ func inventory(_ query: (ReadAPI, JSON) async throws -> Any) async throws -> Cou
             counts.pages += 1
             for row in rows {
                 let did = try identifier(row["did"])
-                guard try identifier(row["home_id"] ?? id) == String(id), devices.insert(did).inserted
-                    else { throw Failure.identity }
+                guard try identifier(row["home_id"] ?? id) == String(id) else { throw Failure.identity }
+                guard devices.insert(did).inserted else { continue }
                 counts.devices += 1
                 let lamps = ["cuco.light.sl4", "devcea.light.ls2302", "devcea.light.ls2304"]
-                if sample.count < 3, lamps.contains(row["model"] as? String ?? ""), row["isOnline"] as? Bool != false {
+                if sample.count < 3, lamps.contains(row["model"] as? String ?? ""), row["isOnline"] as? Bool != false, sampled.insert(did).inserted {
                     sample.append(["did": did, "siid": 2, "piid": 1])
                 }
             }

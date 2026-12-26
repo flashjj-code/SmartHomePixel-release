@@ -33,9 +33,35 @@ final class Vault {
         if let failure { throw failure }
     }
 
-    func reset() throws {
+    enum CoverEvent: Int { case background = 1, lock = 2 }
+    private var pending = 0
+    private var observing = false
+
+    func observe(_ event: CoverEvent, covered: Bool) {
+        guard observing, covered else { return }
+        pending |= event.rawValue
+        try? persistChecks()
+    }
+
+    func persistChecks() throws {
+        guard observing, pending != 0 else { return }
+        try mark("trial" + String(pending))
+    }
+
+    var hint: String {
+        switch pending {
+        case 1: return "请锁屏再解锁，然后划掉重开"
+        case 2: return "请切到后台，然后划掉重开"
+        case 3: return "请划掉重开"
+        default: return "锁屏再解锁一次，然后划掉重开"
+        }
+    }
+
+    func reset(final: String = "new", blocking: String = "blocked") throws {
+        observing = false
+        pending = 0
         var failure: Error?
-        do { try mark("blocked") } catch { failure = error }
+        do { try mark(blocking) } catch { failure = error }
         for key in ["active", "trial"] {
             do { try verified(key, nil) } catch { failure = error }
         }
@@ -43,23 +69,30 @@ final class Vault {
             do { try clear(slot) } catch { failure = error }
         }
         if let failure { throw failure }
-        try mark("new")
+        try mark(final)
     }
 
     // Advance only across a cold launch. No real credentials enter the trial.
     func startup() throws -> Bool {
-        switch try store.marker() {
-        case "ready": return true
-        case "trial":
+        let state = try store.marker()
+        switch state {
+        case "checked": return true
+        case "trial0", "trial1", "trial2", "trial3":
+            pending = Int(state?.suffix(1) ?? "") ?? 0
+            observing = true
+            guard pending == 3 else { return false }
+            observing = false
             guard let value = try store.get("trial"), UUID(uuidString: value) != nil else { throw Failure.storage }
             try verified("trial", nil)
-            try mark("ready")
+            try mark("checked")
             return true
         default:
-            try reset()
+            // The previous build did not check the cover. Keep its committed slot.
+            if state != "ready" { try reset() }
             try verified("trial", UUID().uuidString)
             try verified("trial", UUID().uuidString)
-            try mark("trial")
+            try mark("trial0")
+            observing = true
             return false
         }
     }
@@ -74,7 +107,7 @@ final class Vault {
     }
 
     func load() throws -> Session? {
-        guard try store.marker() == "ready" else { throw Failure.cleanup }
+        guard try store.marker() == "checked" else { throw Failure.cleanup }
         guard let slot = try store.get("active") else { return nil }
         guard ["a","b"].contains(slot) else { throw Failure.storage }
         let data = try read(slot)
@@ -83,7 +116,7 @@ final class Vault {
     }
 
     func save(_ data: Session) throws {
-        guard try store.marker() == "ready" else { throw Failure.cleanup }
+        guard try store.marker() == "checked" else { throw Failure.cleanup }
         let old = try store.get("active")
         let next = old == "a" ? "b" : "a"
         try clear(next)
@@ -93,10 +126,22 @@ final class Vault {
         if let old { try clear(old) }
     }
 
-    func logout() throws {
-        let complete = (try? store.marker()) == "ready"
-        try reset()
-        if complete { try mark("ready") }
+    func beginLogout() throws {
+        let complete = ["checked", "clearing", "blockedChecked"].contains((try? store.marker()) ?? "")
+        try reset(final: complete ? "clearing" : "clearingNew",
+                  blocking: complete ? "blockedChecked" : "blocked")
+    }
+
+    func finishLogout() throws {
+        switch try store.marker() {
+        case "clearing": try mark("checked")
+        case "clearingNew": try mark("new")
+        default: throw Failure.cleanup
+        }
+    }
+
+    func needsCleanup() throws -> Bool {
+        try ["blocked", "blockedChecked", "clearing", "clearingNew"].contains(store.marker() ?? "")
     }
 }
 

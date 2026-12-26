@@ -10,7 +10,7 @@ final class Memory: Storage {
         set { flags.set(newValue, forKey: "step") }
     }
     init() {
-        if state == "trial" { values["trial"] = UUID().uuidString }
+        if state?.hasPrefix("trial") == true { values["trial"] = UUID().uuidString }
         if flags.bool(forKey: "occupied") {
             values["active"] = "a"
             for (key, value) in synthetic() { values["a" + key] = value }
@@ -46,7 +46,11 @@ final class FakeCloud: Cloud {
     var exchanges = 0
     var reads = 0
     var pending: CheckedContinuation<Void, Never>?
-    func preflight() async throws {}
+    var preflightError: Failure?
+    var readError: Failure?
+    func preflight() async throws {
+        if let preflightError { throw preflightError }
+    }
     func start() async throws -> (URL, URL) {
         let url = URL(string: "https://example.invalid/" + UUID().uuidString)!
         return (url,url)
@@ -67,6 +71,7 @@ final class FakeCloud: Cloud {
     }
     func inspect(_ data: Session) async throws -> Counts {
         reads += 1
+        if let readError { throw readError }
         return Counts(homes: 1, rooms: 2, devices: 3, pages: 2, values: 1)
     }
 }

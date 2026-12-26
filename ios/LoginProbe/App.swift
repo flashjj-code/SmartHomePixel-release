@@ -33,9 +33,14 @@ final class App: UIResponder, UIApplicationDelegate {
         }
     }
 
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        page.flow.vault.observe(.background, covered: covered)
+    }
+
     func applicationProtectedDataWillBecomeUnavailable(_ application: UIApplication) {
         cover.isHidden = false
         page.flow.active = false
+        page.flow.vault.observe(.lock, covered: covered)
     }
 
     func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
@@ -45,6 +50,7 @@ final class App: UIResponder, UIApplicationDelegate {
     func applicationDidBecomeActive(_ application: UIApplication) {
         end()
         guard application.isProtectedDataAvailable else { return }
+        try? page.flow.vault.persistChecks()
         page.flow.active = true
         if !launched {
             launched = true
@@ -95,6 +101,11 @@ final class Page: UIViewController, SFSafariViewControllerDelegate {
             stack.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
             stack.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)])
         flow.render = { [weak self] in self?.render($0, $1) }
+        flow.clearWebsite = { done in
+            SFSafariViewController.DataStore.default.clearWebsiteData(completionHandler: {
+                Task { @MainActor in done() }
+            })
+        }
         flow.close = { [weak self] in
             self?.browser?.delegate = nil
             self?.browser?.dismiss(animated: false)

@@ -10,8 +10,146 @@ func rejects(_ f: () throws -> Void) {
 
 @main
 struct Checks {
+    static func testChallengeMapping() throws {
+        for error: URLError? in [nil, URLError(.timedOut), URLError(.notConnectedToInternet), URLError(.networkConnectionLost)] {
+            do { try checkChallenge(nil, error: error); fatalError() } catch Failure.disconnected {}
+        }
+        do { try checkChallenge(false, error: URLError(.cancelled)); fatalError() } catch Failure.trust {}
+        try checkChallenge(true, error: URLError(.cancelled))
+        print("PASS testChallengeMapping")
+    }
+
+    @MainActor
+    static func testStoppedLogout() async throws {
+        for reason in [Failure.trust, .unsafe, .identity, .disconnected] {
+            let memory = Memory()
+            memory.state = "checked"
+            let vault = Vault(memory)
+            try vault.save(synthetic())
+            let fake = FakeCloud()
+            if reason == .identity { fake.readError = reason } else { fake.preflightError = reason }
+            let flow = Flow(vault) { fake }
+            flow.active = true
+            flow.clearWebsite = { $0() }
+            var buttons = [Flow.Button]()
+            flow.render = { _, b in buttons = b }
+            flow.press(.retry)
+            try await Task.sleep(for: .milliseconds(50))
+            check(buttons == (reason == .disconnected ? [.retry, .logout] : [.logout]))
+            check(try vault.load() != nil)
+            flow.press(.logout)
+            check(try vault.load() == nil)
+        }
+        print("PASS testStoppedLogout")
+    }
+
+    @MainActor
+    static func testWebsiteCleanup() async throws {
+        let memory = Memory()
+        memory.state = "checked"
+        let vault = Vault(memory)
+        try vault.save(synthetic())
+        let flow = Flow(vault) { FakeCloud() }
+        flow.active = true
+        var callbacks = [@MainActor () -> Void]()
+        flow.clearWebsite = { callbacks.append($0) }
+        flow.clearBudget = .milliseconds(30)
+        var label = ""
+        flow.render = { text, _ in label = text }
+        flow.press(.logout)
+        check(label == "正在退出" && memory.values.isEmpty)
+        check(try vault.needsCleanup())
+        try await Task.sleep(for: .milliseconds(100))
+        check(label == "退出未完成")
+        memory.broken = "active"
+        flow.press(.clean)
+        callbacks[1]()
+        check(label == "退出未完成")
+        memory.broken = nil
+        flow.press(.clean)
+        callbacks[0]()
+        check(label == "正在退出")
+        callbacks[2]()
+        check(label == "本机已退出")
+        check(try vault.load() == nil)
+        print("PASS testWebsiteCleanup")
+    }
+
+    @MainActor
+    static func testCoverGate() async throws {
+        let memory = Memory()
+        let first = Vault(memory)
+        check(try !first.startup())
+        first.observe(.lock, covered: false)
+        first.observe(.background, covered: true)
+        let second = Vault(memory)
+        check(try !second.startup())
+        check(second.hint.contains("锁屏"))
+        second.observe(.lock, covered: true)
+        let flow = Flow(Vault(memory)) { FakeCloud() }
+        flow.active = true
+        var label = ""
+        flow.render = { text, _ in label = text }
+        flow.press(.retry)
+        try await Task.sleep(for: .milliseconds(50))
+        check(label == "未登录" && memory.values.isEmpty)
+        try flow.vault.save(synthetic())
+        memory.state = "ready"
+        let upgrade = Vault(memory)
+        check(try !upgrade.startup())
+        upgrade.observe(.background, covered: true)
+        upgrade.observe(.lock, covered: true)
+        check(try Vault(memory).startup())
+        check(try upgrade.load() != nil)
+        memory.state = nil
+        try upgrade.beginLogout()
+        try upgrade.finishLogout()
+        check(try !upgrade.startup())
+        print("PASS testCoverGate")
+    }
+
+    @MainActor
+    static func testSharedAndEmpty() async throws {
+        let did = UUID().uuidString
+        let home = Int.random(in: 1...10000)
+        let counts = try await inventory { api, payload in
+            switch api {
+            case .homes: return ["homelist": [home, home+1].map { ["id": $0, "uid": home] }]
+            case .devices:
+                let row = ["did": did, "model": "cuco.light.sl4"]
+                return ["device_info": [row, row]]
+            case .properties:
+                check((payload["params"] as? [JSON])?.count == 1)
+                return [["did": did, "siid": 2, "piid": 1, "code": 0, "value": true] as JSON]
+            }
+        }
+        check(counts.homes == 2 && counts.devices == 2 && counts.values == 1)
+        let memory = Memory()
+        memory.state = "checked"
+        let fake = FakeCloud()
+        fake.readError = .empty
+        let flow = Flow(Vault(memory)) { fake }
+        flow.active = true
+        var label = ""
+        flow.render = { text, _ in label = text }
+        flow.press(.web)
+        try await Task.sleep(for: .milliseconds(50))
+        check(label == "暂无可读灯")
+        check(try flow.vault.load() != nil)
+        fake.readError = nil
+        flow.press(.retry)
+        try await Task.sleep(for: .milliseconds(50))
+        check(label.contains("已恢复") && fake.exchanges == 1)
+        print("PASS testSharedAndEmpty")
+    }
+
     @MainActor
     static func main() async throws {
+        try testChallengeMapping()
+        try await testStoppedLogout()
+        try await testWebsiteCleanup()
+        try await testCoverGate()
+        try await testSharedAndEmpty()
         check(number(true) == nil && number("0") == nil && number(0.5) == nil && number(0.0) == 0)
         for url in ["http://account.xiaomi.com/longPolling/login",
                     "https://account.xiaomi.com.invalid/longPolling/login",
@@ -28,6 +166,8 @@ struct Checks {
         let memory = Memory()
         let vault = Vault(memory)
         check(try !vault.startup())
+        vault.observe(.lock, covered: true)
+        vault.observe(.background, covered: true)
         check(try vault.startup())
         let original = synthetic()
         try vault.save(original)
@@ -40,15 +180,19 @@ struct Checks {
         try vault.save(replacement)
         check(try vault.load() == replacement)
         memory.broken = "active"
-        rejects { try vault.logout() }
+        rejects { try vault.beginLogout() }
         rejects { _ = try vault.load() }
         memory.broken = nil
         check(try !vault.startup())
+        vault.observe(.lock, covered: true)
+        vault.observe(.background, covered: true)
         check(try vault.startup())
         check(try vault.load() == nil)
         try vault.save(original)
         memory.state = nil
         check(try !vault.startup())
+        vault.observe(.lock, covered: true)
+        vault.observe(.background, covered: true)
         check(try vault.startup())
         check(try vault.load() == nil)
 
@@ -87,6 +231,7 @@ struct Checks {
 
         let fake = FakeCloud()
         let flow = Flow(vault) { fake }
+        flow.clearWebsite = { $0() }
         var label = ""
         flow.render = { text, _ in label = text }
         flow.active = true
