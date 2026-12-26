@@ -4,6 +4,9 @@ from browser_audit import classify
 domain = {"AXLabel": "account.xiaomi.com"}
 fields = [{"type": "TextField", "AXLabel": "Password"}, {"type": "Button", "AXLabel": "Sign in"}]
 assert classify([domain] + fields) == "controls"
+assert classify([{"AXLabel": "http://localhost:8080/form"}] + fields, fixture=True) == "controls"
+assert classify([{"AXLabel": "https://account.xiaomi.com/fe/service/login"}] + fields) == "controls"
+assert classify([{"AXLabel": "http://account.xiaomi.com/fe/service/login"}] + fields) != "controls"
 assert classify([domain]) != "controls"
 assert classify(fields) != "controls"
 assert classify([{"AXLabel": "account.xiaomi.com.invalid"}] + fields) != "controls"

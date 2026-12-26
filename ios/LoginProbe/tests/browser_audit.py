@@ -23,7 +23,11 @@ def classify(tree, *, fixture=False):
             return reason
     domain = "localhost" if fixture else "account.xiaomi.com"
     suffix = r'(?![a-z0-9._@-])' if fixture else r'(?![a-z0-9._:@/-])'
-    if not re.search(r'(?<![a-z0-9._@/-])' + re.escape(domain) + suffix, text):
+    origin = "http" if fixture else "https"
+    bare = re.search(r'(?<![a-z0-9._@/-])' + re.escape(domain) + suffix, text)
+    absolute = re.search(r'(?<![a-z0-9+.-])' + origin + r'://' + re.escape(domain)
+                         + (r':\d+/' if fixture else r'/fe/service/login(?:[?"]|$)'), text)
+    if not (bare or absolute):
         return "no-exact-domain"
     if re.search(r'二维码|扫码|qr\s*code|scan (?:this|the) code', text):
         return "qr-visible"
@@ -86,7 +90,19 @@ def inspect(axe, device, web=False, fixture=False):
     if web:
         modes.append(("web", ["--agent", "--web"]))
     trees = []
+    # The hosting application tree does not include the Safari address bar
+    # or static WebContent. Read individual elements without sending any input.
+    if web:
+        modes.extend([("address", ["--point", p]) for p in ("195,72", "195,90", "195,60")])
+        modes.extend([("content", ["--point", p]) for p in
+                      ("48,108", "80,125", "50,148", "120,171", "120,211", "100,266", "162,335")])
     for name, options in modes:
+        if name in ("address", "content"):
+            current = classify(trees, fixture=fixture)
+            if current in ("json", "controls", "qr-visible", "sensitive"):
+                break
+            if name == "address" and current != "no-exact-domain":
+                continue
         if trees and name == "native":
             continue
         try:
@@ -103,7 +119,11 @@ def inspect(axe, device, web=False, fixture=False):
             if tree:
                 trees.append(tree)
                 if fixture:
-                    print("AX mode", name, classify(tree, fixture=True), flush=True)
+                    summary = json.dumps(tree, ensure_ascii=False).lower()
+                    hints = [tag for tag in ("localhost", "safari", "webview", "textfield", "button",
+                                               "password", "sign in", "start", "alert", "springboard")
+                             if tag in summary]
+                    print("AX mode", name, classify(trees, fixture=True), hints, flush=True)
         except (ValueError, subprocess.TimeoutExpired) as error:
             if fixture:
                 print("AX mode", name, type(error).__name__, flush=True)
@@ -145,7 +165,7 @@ def audit(progress):
     if "未登录" not in json.dumps(inspect(axe, device), ensure_ascii=False):
         return "reader-unavailable"
     progress.stage = "web-reader"
-    inspect(axe, device, True)
+    inspect(axe, device)
     progress.stage = "screenshot-pipe"
     fixture = execute(capture)
     if not fixture.startswith(b"\x89PNG"):

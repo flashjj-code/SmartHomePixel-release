@@ -112,7 +112,7 @@ final class FakeCloud: Cloud {
         #if targetEnvironment(simulator)
         if anonymous {
             // No live polling, approval, exchange or inventory in the anonymous audit.
-            try await Task.sleep(for: .seconds(120))
+            try await Task.sleep(for: .seconds(360))
             throw Failure.expired
         }
         #endif
