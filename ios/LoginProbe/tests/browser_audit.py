@@ -84,39 +84,35 @@ def execute(args, data=None):
                           timeout=timeout, check=True).stdout
 
 
-def png_bytes(stream):
-    # Ignore simulator status lines around the image, not incomplete images.
-    signature = b"\x89PNG\r\n\x1a\n"
-    trailer = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
-    start = stream.find(signature)
-    end = stream.find(trailer, max(0, start))
-    if start < 0 or end < 0:
+def read_one_frame(pipe):
+    length = int.from_bytes(pipe.read(4), "big")
+    if not 4 <= length <= 12_000_000:
         raise ValueError()
-    return stream[start:end + len(trailer)]
+    frame = pipe.read(length)
+    if len(frame) != length or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
+        raise ValueError()
+    return frame
 
 
-def capture_png(device, fixture=False):
-    # The simulator may print text before the PNG. Use no writable working
-    # directory or regular output file, even if a tool treats '-' literally.
-    choices = ["-", "/dev/stdout", "/dev/fd/1"] if fixture else [os.environ["CAPTURE_PIPE"]]
-    for output in choices:
-        if output not in ("-", "/dev/stdout", "/dev/fd/1"):
-            raise ValueError()
-        command = ["xcrun", "simctl", "io", device, "screenshot", "--type=png", output]
-        proc = subprocess.run(command, cwd="/System/Library", capture_output=True, timeout=60)
-        if not proc.returncode:
-            for stream in (proc.stdout, proc.stderr):
-                try:
-                    image = png_bytes(stream)
-                    if fixture:
-                        print("Fixture image pipe verified", choices.index(output), flush=True)
-                    return image, output
-                except ValueError:
-                    continue
-        if fixture:
-            print("Pipe unavailable", choices.index(output), proc.returncode,
-                  "bytes" if proc.stdout else "empty", flush=True)
-    raise ValueError()
+def capture_frame(axe, device):
+    # AXe's raw stdout protocol supplies one length-prefixed JPEG. Never open
+    # a video file or record a sequence. Stop the producer at the first frame.
+    from threading import Timer
+    with subprocess.Popen([axe, "stream-video", "--udid", device, "--format", "raw",
+                           "--quality", "100", "--fps", "1"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        timer = Timer(60, child.kill)
+        timer.start()
+        try:
+            return read_one_frame(child.stdout)
+        finally:
+            timer.cancel()
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
 
 
 def inspect(axe, device, web=False, fixture=False):
@@ -201,8 +197,8 @@ def audit(progress):
     progress.stage = "web-reader"
     inspect(axe, device)
     progress.stage = "screenshot-pipe"
-    fixture, _ = capture_png(device)
-    if not fixture.startswith(b"\x89PNG"):
+    fixture = capture_frame(axe, device)
+    if not fixture.startswith(b"\xff\xd8"):
         return "capture-unavailable"
     progress.stage = "ocr"
     execute([helper, "--preflight"], fixture)
@@ -240,7 +236,7 @@ def audit(progress):
                 return "unstable"
             # Bytes stay in pipes. The helper emits only verified static label crops.
             try:
-                safe = execute([helper], capture_png(device)[0])
+                safe = execute([helper], capture_frame(axe, device))
             except subprocess.SubprocessError:
                 return "controls-crop-withheld"
             if not safe.startswith(b"\x89PNG") or classify(inspect(axe, device, True)) != "controls":

@@ -1,15 +1,17 @@
 """Offline examples only. Do not request a live page in this test."""
-from browser_audit import classify, png_bytes
+from browser_audit import classify, read_one_frame
+from io import BytesIO
 
-sample = b"\x89PNG\r\n\x1a\nfixture\x00\x00\x00\x00IEND\xaeB\x60\x82"
-assert png_bytes(b"status\n" + sample + b"\nend") == sample
-for invalid in (b"status", sample[:-3]):
+sample = b"\xff\xd8fixture\xff\xd9"
+wire = len(sample).to_bytes(4, "big") + sample
+stream = BytesIO(wire * 2)
+assert read_one_frame(stream) == sample and stream.tell() == len(wire)
+for invalid in (b"status", wire[:-3], b"\x00\x00\x00\x04fake"):
     try:
-        png_bytes(invalid)
+        read_one_frame(BytesIO(invalid))
         raise AssertionError()
     except ValueError:
         pass
-
 domain = {"AXLabel": "account.xiaomi.com"}
 fields = [{"type": "TextField", "AXLabel": "Password"}, {"type": "Button", "AXLabel": "Sign in"}]
 assert classify([domain] + fields) == "controls"
@@ -61,7 +63,7 @@ def scenario(case):
                 return json.dumps([domain] + fields).encode()
             if "screenshot" in command:
                 captures.append(permit.exists())
-                return b"\x89PNGfixture"
+                return b"\xff\xd8fixture\xff\xd9"
             if command[0] == "helper":
                 if "--preflight" in command:
                     if case == "ocr-error":
@@ -71,10 +73,10 @@ def scenario(case):
             return b""
         args = ["audit", "axe", "device", str(folder), "helper", str(destination)]
         def fake_capture(*args):
-            return fake_execute(["screenshot"]), "-"
+            return fake_execute(["screenshot"])
         def fake_inspect(*args):
             return json.loads(fake_execute(["describe-ui"]))
-        with patch.object(audit, "capture_png", fake_capture), patch.object(audit, "execute", fake_execute), patch.object(audit, "inspect", fake_inspect), patch.object(audit.time, "sleep"), \
+        with patch.object(audit, "capture_frame", fake_capture), patch.object(audit, "execute", fake_execute), patch.object(audit, "inspect", fake_inspect), patch.object(audit.time, "sleep"), \
              patch.object(audit.sys, "argv", args), patch.dict(os.environ, ANONYMOUS_CHECK="true", READER_VERIFIED="true"), \
              contextlib.redirect_stdout(io.StringIO()) as log:
             code = audit.main()

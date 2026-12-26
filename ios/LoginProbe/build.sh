@@ -59,8 +59,7 @@ if [[ "${ANONYMOUS_CHECK:-false}" == true || "${READER_ONLY:-false}" == true ]];
   echo "Local-only Safari fixtures. Anonymous request not started."
   python3 -B tests/reader_fixture.py "$out/reader/axe" "$device" "$out/crop"
   xcrun simctl uninstall "$device" com.smarthomepixel.readerfixture
-  CAPTURE_PIPE="$(cat "$out/crop.pipe")"
-  export CAPTURE_PIPE READER_VERIFIED=true
+  export READER_VERIFIED=true
   if [[ "${READER_ONLY:-false}" == true ]]; then
     echo "Reader-only preflight passed. No anonymous request."
     exit 0
