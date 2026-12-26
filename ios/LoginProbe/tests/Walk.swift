@@ -36,11 +36,26 @@ extension Page {
             if args.contains("initial") {
                 try await shot("01-trial", "锁屏再解锁")
                 guard let app = UIApplication.shared.delegate as? App else { throw Failure.invalid }
+                guard !app.covered else { throw Failure.invalid }
+                app.applicationDidEnterBackground(.shared)
+                app.applicationDidBecomeActive(.shared)
+                guard status.text?.contains("锁屏再解锁") == true else { throw Failure.invalid }
+            } else if args.contains("backgroundOnly") {
+                try await shot("01b-missing-cover", "锁屏再解锁")
+                guard let app = UIApplication.shared.delegate as? App else { throw Failure.invalid }
                 app.applicationWillResignActive(.shared)
                 app.applicationDidEnterBackground(.shared)
-                app.applicationProtectedDataWillBecomeUnavailable(.shared)
                 guard app.covered else { throw Failure.invalid }
                 app.applicationDidBecomeActive(.shared)
+                guard !app.covered, status.text == "请划掉重开", stack.arrangedSubviews.count == 2 else {
+                    throw Failure.invalid
+                }
+                try await shot("01c-reopen", "请划掉重开")
+            } else if args.contains("missingTrial") {
+                try await shot("01d-missing-trial", "本机存储失败")
+                guard fake.reads == 0, !stack.arrangedSubviews.contains(where: {
+                    $0.accessibilityIdentifier == Flow.Button.web.rawValue
+                }) else { throw Failure.invalid }
             } else if args.contains("login") {
                 try await shot("02-entry", "未登录")
                 fake.held = true

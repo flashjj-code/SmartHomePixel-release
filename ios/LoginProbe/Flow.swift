@@ -42,6 +42,14 @@ final class Flow {
         close()
     }
 
+    func refreshTrial() {
+        do {
+            if let hint = try vault.trialHint() { show(hint) }
+        } catch {
+            show(Failure.storage.rawValue, [.retry, .logout])
+        }
+    }
+
     func cancel() {
         stop()
         show("已取消", [.web, .confirm])
@@ -116,7 +124,7 @@ final class Flow {
         var renewed = false
         if restored {
             if try vault.needsCleanup() { logout(); return }
-            guard try vault.startup() else { show(vault.hint); return }
+            guard try vault.startup() else { refreshTrial(); return }
             try await api.preflight()
             try await foreground(id)
             guard let existing = try vault.load() else {

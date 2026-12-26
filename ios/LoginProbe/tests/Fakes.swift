@@ -10,7 +10,9 @@ final class Memory: Storage {
         set { flags.set(newValue, forKey: "step") }
     }
     init() {
-        if state?.hasPrefix("trial") == true { values["trial"] = UUID().uuidString }
+        if state?.hasPrefix("trial") == true && !ProcessInfo.processInfo.arguments.contains("missingTrial") {
+            values["trial"] = UUID().uuidString
+        }
         if flags.bool(forKey: "occupied") {
             values["active"] = "a"
             for (key, value) in synthetic() { values["a" + key] = value }

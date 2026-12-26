@@ -34,13 +34,14 @@ final class App: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        page.flow.vault.observe(.background, covered: covered)
+        page.flow.vault.enteredBackground(covered: covered)
     }
 
     func applicationProtectedDataWillBecomeUnavailable(_ application: UIApplication) {
+        // An old notification after unlock must not cover an active app indefinitely.
+        guard application.applicationState != .active || !application.isProtectedDataAvailable else { return }
         cover.isHidden = false
         page.flow.active = false
-        page.flow.vault.observe(.lock, covered: covered)
     }
 
     func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
@@ -50,8 +51,8 @@ final class App: UIResponder, UIApplicationDelegate {
     func applicationDidBecomeActive(_ application: UIApplication) {
         end()
         guard application.isProtectedDataAvailable else { return }
-        try? page.flow.vault.persistChecks()
         page.flow.active = true
+        page.flow.refreshTrial()
         if !launched {
             launched = true
             page.flow.press(.retry)

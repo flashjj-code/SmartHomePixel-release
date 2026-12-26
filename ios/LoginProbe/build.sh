@@ -27,7 +27,7 @@ xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b >/dev/null
 xcrun simctl install "$device" "$sim"
 id=com.smarthomepixel.loginprobe
-for phase in initial login restore empty; do
+for phase in initial backgroundOnly missingTrial login restore empty; do
   xcrun simctl launch "$device" "$id" "$phase" >/dev/null
   folder="$(xcrun simctl get_app_container "$device" "$id" data)/Documents"
   for ((n=0; n<90; n++)); do
@@ -40,7 +40,7 @@ for phase in initial login restore empty; do
   rm "$folder/done"
   cp "$folder/"*.png "$out/screens/"
 done
-test "$(find "$out/screens" -name '*.png' | wc -l)" -eq 12
+test "$(find "$out/screens" -name '*.png' | wc -l)" -eq 15
 for shot in "$out/screens/"*.png; do sips -g pixelWidth "$shot" | grep -q 'pixelWidth: 1170'; done
 app="$out/Payload/LoginProbe.app"
 build_app iphoneos arm64-apple-ios16.0 "$app" iPhoneOS -Xlinker -no_adhoc_codesign

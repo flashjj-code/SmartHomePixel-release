@@ -33,33 +33,26 @@ final class Vault {
         if let failure { throw failure }
     }
 
-    enum CoverEvent: Int { case background = 1, lock = 2 }
-    private var pending = 0
     private var observing = false
+    private var sawBackgroundCover = false
 
-    func observe(_ event: CoverEvent, covered: Bool) {
+    func enteredBackground(covered: Bool) {
         guard observing, covered else { return }
-        pending |= event.rawValue
-        try? persistChecks()
+        sawBackgroundCover = true
+        // File protection may defer the write until the next foreground.
+        try? mark("trial1")
     }
 
-    func persistChecks() throws {
-        guard observing, pending != 0 else { return }
-        try mark("trial" + String(pending))
-    }
-
-    var hint: String {
-        switch pending {
-        case 1: return "请锁屏再解锁，然后划掉重开"
-        case 2: return "请切到后台，然后划掉重开"
-        case 3: return "请划掉重开"
-        default: return "锁屏再解锁一次，然后划掉重开"
-        }
+    func trialHint() throws -> String? {
+        guard observing else { return nil }
+        guard sawBackgroundCover else { return "锁屏再解锁一次，然后划掉重开" }
+        try mark("trial1")
+        return "请划掉重开"
     }
 
     func reset(final: String = "new", blocking: String = "blocked") throws {
         observing = false
-        pending = 0
+        sawBackgroundCover = false
         var failure: Error?
         do { try mark(blocking) } catch { failure = error }
         for key in ["active", "trial"] {
@@ -74,14 +67,15 @@ final class Vault {
 
     // Advance only across a cold launch. No real credentials enter the trial.
     func startup() throws -> Bool {
+        // Retry or foreground on this instance cannot stand in for a cold launch.
+        guard !observing else { return false }
         let state = try store.marker()
         switch state {
         case "checked": return true
-        case "trial0", "trial1", "trial2", "trial3":
-            pending = Int(state?.suffix(1) ?? "") ?? 0
+        case "trial0", "trial2":
             observing = true
-            guard pending == 3 else { return false }
-            observing = false
+            return false
+        case "trial1", "trial3": // Old low bit records the background cover.
             guard let value = try store.get("trial"), UUID(uuidString: value) != nil else { throw Failure.storage }
             try verified("trial", nil)
             try mark("checked")

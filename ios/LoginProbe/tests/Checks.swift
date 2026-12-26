@@ -78,27 +78,56 @@ struct Checks {
     @MainActor
     static func testCoverGate() async throws {
         let memory = Memory()
-        let first = Vault(memory)
-        check(try !first.startup())
-        first.observe(.lock, covered: false)
-        first.observe(.background, covered: true)
-        let second = Vault(memory)
-        check(try !second.startup())
-        check(second.hint.contains("锁屏"))
-        second.observe(.lock, covered: true)
+        let first = Flow(Vault(memory)) { FakeCloud() }
+        first.active = true
+        var label = ""
+        var buttons = [Flow.Button]()
+        first.render = { label = $0; buttons = $1 }
+        first.press(.retry)
+        try await Task.sleep(for: .milliseconds(50))
+        check(label.contains("锁屏再解锁") && buttons.isEmpty)
+        first.vault.enteredBackground(covered: false)
+        first.refreshTrial()
+        check(label.contains("锁屏再解锁"))
+        check(try !Vault(memory).startup())
+
+        // No protected-data callback. Returning to the foreground is not a restart.
+        first.vault.enteredBackground(covered: true)
+        first.refreshTrial()
+        check(label == "请划掉重开" && buttons.isEmpty)
+        check(try !first.vault.startup())
+        check(memory.values["trial"] != nil)
+        rejects { _ = try first.vault.load() }
+
+        let saved = memory.values.removeValue(forKey: "trial")
+        let failed = Flow(Vault(memory)) { FakeCloud() }
+        failed.active = true
+        failed.render = { label = $0; buttons = $1 }
+        failed.press(.retry)
+        try await Task.sleep(for: .milliseconds(50))
+        check(label.contains("本机存储失败") && buttons == [.retry, .logout])
+        check(memory.state == "trial1")
+        memory.values["trial"] = "invalid"
+        rejects { _ = try Vault(memory).startup() }
+        memory.values["trial"] = saved
+
         let flow = Flow(Vault(memory)) { FakeCloud() }
         flow.active = true
-        var label = ""
-        flow.render = { text, _ in label = text }
+        flow.render = { label = $0; buttons = $1 }
         flow.press(.retry)
         try await Task.sleep(for: .milliseconds(50))
-        check(label == "未登录" && memory.values.isEmpty)
+        check(label == "未登录" && buttons == [.web, .confirm] && memory.values.isEmpty)
+        for state in ["trial0", "trial1", "trial2", "trial3"] {
+            let old = Memory()
+            old.state = state
+            old.values["trial"] = UUID().uuidString
+            check(try Vault(old).startup() == (state == "trial1" || state == "trial3"))
+        }
         try flow.vault.save(synthetic())
         memory.state = "ready"
         let upgrade = Vault(memory)
         check(try !upgrade.startup())
-        upgrade.observe(.background, covered: true)
-        upgrade.observe(.lock, covered: true)
+        upgrade.enteredBackground(covered: true)
         check(try Vault(memory).startup())
         check(try upgrade.load() != nil)
         memory.state = nil
@@ -164,10 +193,10 @@ struct Checks {
         let data = Data(UUID().uuidString.utf8)
         check(transform(transform(data, key: data), key: data) == data)
         let memory = Memory()
-        let vault = Vault(memory)
+        var vault = Vault(memory)
         check(try !vault.startup())
-        vault.observe(.lock, covered: true)
-        vault.observe(.background, covered: true)
+        vault.enteredBackground(covered: true)
+        vault = Vault(memory)
         check(try vault.startup())
         let original = synthetic()
         try vault.save(original)
@@ -184,15 +213,15 @@ struct Checks {
         rejects { _ = try vault.load() }
         memory.broken = nil
         check(try !vault.startup())
-        vault.observe(.lock, covered: true)
-        vault.observe(.background, covered: true)
+        vault.enteredBackground(covered: true)
+        vault = Vault(memory)
         check(try vault.startup())
         check(try vault.load() == nil)
         try vault.save(original)
         memory.state = nil
         check(try !vault.startup())
-        vault.observe(.lock, covered: true)
-        vault.observe(.background, covered: true)
+        vault.enteredBackground(covered: true)
+        vault = Vault(memory)
         check(try vault.startup())
         check(try vault.load() == nil)
 
