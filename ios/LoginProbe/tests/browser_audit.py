@@ -129,6 +129,8 @@ def inspect(axe, device, web=False, fixture=False):
                       ("48,108", "80,125", "50,148", "120,171", "120,211", "100,266", "100,285", "162,335", "165,390")])
     for name, options in modes:
         if name in ("address", "content"):
+            if fixture and any("未登录" in json.dumps(t, ensure_ascii=False) for t in trees):
+                break
             current = classify(trees, fixture=fixture)
             if current in ("json", "controls", "qr-visible", "sensitive"):
                 break
@@ -192,11 +194,26 @@ def audit(progress):
     else:
         return "app-not-ready"
     progress.stage = "accessibility"
-    if "未登录" not in json.dumps(inspect(axe, device), ensure_ascii=False):
-        return "reader-unavailable"
-    progress.stage = "native-controls"
-    labels = json.dumps(inspect(axe, device), ensure_ascii=False)
-    if "浏览页登录" not in labels or "保存登录码" not in labels:
+    # Read the same native controls through one coherent snapshot. AXe may
+    # temporarily lose the active process immediately after a cold launch.
+    for attempt in range(3):
+        try:
+            native = inspect(axe, device, True, fixture=True)
+        except ValueError:
+            native = []
+        labels = json.dumps(native, ensure_ascii=False)
+        for y, label in [(380, "未登录"), (424, "浏览页登录"), (484, "保存登录码")]:
+            if label not in labels:
+                try:
+                    point = execute([axe, "describe-ui", "--udid", device, "--point", "195," + str(y)])
+                    labels += json.dumps(json.loads(point), ensure_ascii=False)
+                except (ValueError, subprocess.SubprocessError):
+                    pass
+        if all(label in labels for label in ("未登录", "浏览页登录", "保存登录码")):
+            break
+        if attempt < 2:
+            time.sleep(3)
+    else:
         return "missing-native-controls"
     progress.stage = "screenshot-pipe"
     fixture = capture_frame(axe, device)

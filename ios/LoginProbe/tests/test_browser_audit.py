@@ -74,7 +74,7 @@ def scenario(case):
         args = ["audit", "axe", "device", str(folder), "helper", str(destination)]
         def fake_capture(*args):
             return fake_execute(["screenshot"])
-        def fake_inspect(*args):
+        def fake_inspect(*args, **kwargs):
             return json.loads(fake_execute(["describe-ui"]))
         with patch.object(audit, "capture_frame", fake_capture), patch.object(audit, "execute", fake_execute), patch.object(audit, "inspect", fake_inspect), patch.object(audit.time, "sleep"), \
              patch.object(audit.sys, "argv", args), patch.dict(os.environ, ANONYMOUS_CHECK="true", READER_VERIFIED="true"), \
