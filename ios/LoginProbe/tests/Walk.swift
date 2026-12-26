@@ -44,7 +44,7 @@ extension Page {
                 let permit = root.appendingPathComponent("reader-permit")
                 guard !FileManager.default.fileExists(atPath: permit.path) else { throw Failure.unsafe }
                 try Data().write(to: root.appendingPathComponent("reader-ready"))
-                for _ in 0..<1200 {
+                for _ in 0..<4800 {
                     if FileManager.default.fileExists(atPath: permit.path) {
                         try FileManager.default.removeItem(at: permit)
                         try Data().write(to: root.appendingPathComponent("request-possible"))

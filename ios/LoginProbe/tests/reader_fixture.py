@@ -1,6 +1,5 @@
 """Exercise real Safari rendering against a loopback-only, non-submitting fixture."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -52,23 +51,26 @@ def run():
         for mode in ("negative", "form"):
             stage = mode + "-launch"
             execute(["xcrun", "simctl", "launch", device, app, "fixture", str(server.server_port), mode])
+            print("Fixture launched:", mode, flush=True)
+            stage = mode + "-container"
             documents = Path(execute(["xcrun", "simctl", "get_app_container", device, app, "data"])
                              .decode().strip()) / "Documents"
             stage = mode + "-load"
-            for _ in range(50):
+            for _ in range(180):
                 if (documents / "ready").exists():
                     break
                 require(not (documents / "failed").exists())
                 time.sleep(.5)
             require((documents / "ready").exists())
             (documents / "ready").unlink()
-            time.sleep(2)
+            print("Fixture loaded:", mode, flush=True)
+            time.sleep(3)
             stage = mode + "-native-ax"
             native = inspect(axe, device)
             print(stage, classify(native, fixture=True), flush=True)
             stage = mode + "-web-ax"
-            web = json.loads(execute([axe, "describe-ui", "--udid", device, "--agent", "--web"]))
-            result = classify([native, web], fixture=True)
+            combined = inspect(axe, device, True)
+            result = classify(combined, fixture=True)
             print(stage, result, flush=True)
             if mode == "negative":
                 require(result == "json")

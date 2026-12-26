@@ -74,8 +74,10 @@ def classify(tree, *, fixture=False):
 
 
 def execute(args, data=None):
+    # The first simulator launch may need to initialize Safari's services.
+    timeout = 150 if args[:2] == ["xcrun", "simctl"] else 60
     return subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=20, check=True).stdout
+                          timeout=timeout, check=True).stdout
 
 
 def inspect(axe, device, web=False):
@@ -112,7 +114,7 @@ def audit(progress):
     progress.stage = "launch-dormant"
     execute(simctl + ["launch", device, bundle, "anonymous"])
     progress.stage = "wait-for-reader"
-    for _ in range(60):
+    for _ in range(180):
         if (folder / "reader-ready").exists():
             break
         time.sleep(0.5)
