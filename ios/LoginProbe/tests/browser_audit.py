@@ -8,8 +8,10 @@ import sys
 import time
 
 
-def classify(tree):
+def classify(tree, *, fixture=False):
     text = json.dumps(tree, ensure_ascii=False).lower()
+    if re.search(r'\{\s*"(?:code|message|error|location|sid)"\s*:', text.replace(chr(92), "")):
+        return "json"
     if re.search(r'&&&start|70016|_json=|"(?:location|ssecurity|ticket)"\s*:|\\?"code\\?"\s*:', text):
         return "json"
     for reason, hint in [
@@ -19,7 +21,9 @@ def classify(tree):
     ]:
         if hint in text:
             return reason
-    if not re.search(r'(?<![a-z0-9._@/-])account\.xiaomi\.com(?![a-z0-9._:@/-])', text):
+    domain = "localhost" if fixture else "account.xiaomi.com"
+    suffix = r'(?![a-z0-9._@-])' if fixture else r'(?![a-z0-9._:@/-])'
+    if not re.search(r'(?<![a-z0-9._@/-])' + re.escape(domain) + suffix, text):
         return "no-exact-domain"
     if re.search(r'二维码|扫码|qr\s*code|scan (?:this|the) code', text):
         return "qr-visible"
@@ -39,9 +43,30 @@ def classify(tree):
         visit(tree)
         if re.search(r'@[\w.-]+\.[a-z]{2,}|\d{7,}|[?&]\w+=|[a-z0-9_+-]{32,}', " ".join(labels).lower()):
             return "sensitive"
-    if not re.search(r'textfield|text field|securetext|文本栏|输入框', text):
+    # Require actual controls, not a JSON/error page mentioning field names.
+    controls = []
+
+    def collect(node):
+        if isinstance(node, dict):
+            role = str(node.get("role") or node.get("type") or node.get("AXRole") or "").lower()
+            name = str(node.get("label") or node.get("AXLabel") or node.get("name") or "").lower()
+            controls.append((role, name))
+            for item in node.values():
+                collect(item)
+        elif isinstance(node, list):
+            for item in node:
+                collect(item)
+        elif isinstance(node, str):
+            for row in node.splitlines():
+                cells = row.split("|")
+                if len(cells) >= 4 and re.fullmatch(r"w[0-9]+", cells[0]):
+                    controls.append((cells[2].lower(), cells[3].lower()))
+
+    collect(tree)
+    if not any(re.search(r'textfield|text field|securetext|textbox|文本栏|输入框', r) for r, _ in controls):
         return "no-fields"
-    if not re.search(r'button|按钮', text) or not re.search(r'sign in|log in|登录', text):
+    if not any(re.search(r'button|按钮', r) and re.fullmatch(r'sign in|log in|login|登录|登入', n.strip())
+               for r, n in controls):
         return "no-login"
     if not re.search(r'password|密码|email|邮箱|phone number|手机号码|手机号|xiaomi account|小米账|小米帐', text):
         return "no-identity-control"
@@ -64,21 +89,54 @@ def inspect(axe, device, web=False):
     return tree
 
 
-def audit():
+class Progress:
+    stage = "setup"
+    permitted = False
+
+
+def audit(progress):
     axe, device, folder, helper, destination = sys.argv[1:]
     folder = Path(folder)
     # Verify the reader and stdout-only screenshot transport before the single launch.
     simctl = ["xcrun", "simctl"]
     capture = simctl + ["io", device, "screenshot", "--type=png", "-"]
-    if "未登录" not in json.dumps(inspect(axe, device), ensure_ascii=False):
-        return "reader-unavailable"
-    if not execute(capture).startswith(b"\x89PNG"):
-        return "capture-unavailable"
     bundle = "com.smarthomepixel.loginprobe"
+    progress.stage = "isolation"
+    if any((folder / name).exists() for name in ("reader-ready", "reader-permit", "request-possible",
+                                                "loaded", "api-host", "page-validated")):
+        return "stale-run"
+    progress.stage = "terminate-fixture"
     execute(simctl + ["terminate", device, bundle])
     os.environ["SIMCTL_CHILD_OS_ACTIVITY_MODE"] = "disable"
     os.environ["SIMCTL_CHILD_CFNETWORK_DIAGNOSTICS"] = "0"
+    progress.stage = "launch-dormant"
     execute(simctl + ["launch", device, bundle, "anonymous"])
+    progress.stage = "wait-for-reader"
+    for _ in range(60):
+        if (folder / "reader-ready").exists():
+            break
+        time.sleep(0.5)
+    else:
+        return "app-not-ready"
+    progress.stage = "accessibility"
+    if "未登录" not in json.dumps(inspect(axe, device), ensure_ascii=False):
+        return "reader-unavailable"
+    progress.stage = "web-reader"
+    json.loads(execute([axe, "describe-ui", "--udid", device, "--agent", "--web"]))
+    progress.stage = "screenshot-pipe"
+    fixture = execute(capture)
+    if not fixture.startswith(b"\x89PNG"):
+        return "capture-unavailable"
+    progress.stage = "ocr"
+    execute([helper, "--preflight"], fixture)
+    print("Reader preflight passed", flush=True)
+    if os.environ.get("ANONYMOUS_CHECK") != "true" or os.environ.get("READER_VERIFIED") != "true":
+        return "disabled"
+    progress.stage = "permit"
+    progress.permitted = True
+    print("Anonymous request may start", flush=True)
+    (folder / "reader-permit").touch(exist_ok=False)
+    progress.stage = "await-response"
     end = time.monotonic() + 85
     outcome = "not-loaded"
     printed = False
@@ -93,11 +151,13 @@ def audit():
             print("Round match and HTML preflight passed: account.xiaomi.com")
             (folder / "reported").touch()
         loaded = (folder / "loaded").exists()
+        progress.stage = "rendered-ax" if loaded else "waiting-ax"
         outcome = classify(inspect(axe, device, loaded))
         if outcome in {"json", "unsafe", "not-bound", "not-html", "unexpected", "offline",
                        "refused", "sensitive", "timeout", "qr-visible"}:
             return outcome
         if loaded and outcome == "controls":
+            progress.stage = "repeat-ax"
             time.sleep(1)
             if classify(inspect(axe, device, True)) != "controls":
                 return "unstable"
@@ -108,15 +168,30 @@ def audit():
                 return "controls-crop-withheld"
             if not safe.startswith(b"\x89PNG") or classify(inspect(axe, device, True)) != "controls":
                 return "unstable"
+            progress.stage = "publish-safe-crop"
             Path(destination).write_bytes(safe)
             return "verified"
     return "not-loaded" if outcome == "controls" else outcome
 
 
-if __name__ == "__main__":
+def main():
+    progress = Progress()
     try:
-        result = audit()
+        result = audit(progress)
+    except subprocess.TimeoutExpired:
+        result = "timeout"
+    except subprocess.CalledProcessError as error:
+        result = "exit-" + str(error.returncode)
+    except (ValueError, OSError):
+        result = "invalid-output"
     except Exception:
-        result = "inspection-unavailable"
-    print("Anonymous Safari check:", result)
-    sys.exit(0 if result == "verified" else 1)
+        result = "unexpected-error"
+    state = "not-run" if not progress.permitted else "failed"
+    if result == "verified" and progress.permitted and Path(sys.argv[-1]).is_file():
+        state = "verified"
+    print("Anonymous Safari check:", state, progress.stage, result, flush=True)
+    return {"not-run": 2, "failed": 1, "verified": 0}[state]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

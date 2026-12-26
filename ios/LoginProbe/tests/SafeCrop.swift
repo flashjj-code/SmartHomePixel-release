@@ -39,6 +39,9 @@ func verify() throws -> Bool {
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
           image.width == 1170, image.height == 2532 else { return false }
     let readings = try strings(image)
+    if CommandLine.arguments.contains("--preflight") {
+        return readings.contains { $0.0.contains("未登录") } && readings.contains { $0.0.contains("浏览页登录") }
+    }
     let all = readings.map { $0.0 }.joined(separator: " ")
     guard !["&&&", "70016", "ticket", "location", "_json", "qr code", "二维码", "扫码", "scan to"].contains(where: { all.contains($0) })
         else { return false }

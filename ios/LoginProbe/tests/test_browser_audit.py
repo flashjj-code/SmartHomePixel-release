@@ -11,3 +11,65 @@ for marker in ['&&&START&&&{}', '{"code": 70016}', '{"code":0}', '扫一扫二�
     assert classify([domain, {"AXValue": marker}] + fields) != "controls"
 assert classify([domain, {"AXLabel": "?" + "x=" + "x"}] + fields) == "sensitive"
 print("PASS browser evidence preflight")
+
+# Exercise the controller offline. No subprocess or network is permitted here.
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+import browser_audit as audit
+
+
+def scenario(case):
+    with tempfile.TemporaryDirectory() as work:
+        folder = Path(work)
+        destination = folder / "safe.png"
+        permit = folder / "reader-permit"
+        captures = []
+        def fake_execute(command, data=None):
+            if "launch" in command:
+                (folder / "reader-ready").touch()
+            if "describe-ui" in command:
+                if case == "reader-error":
+                    raise OSError()
+                if not permit.exists():
+                    return json.dumps([{"AXLabel": "未登录"}]).encode()
+                (folder / "loaded").touch()
+                if case == "late-error":
+                    raise OSError()
+                if case == "json":
+                    return json.dumps([domain, {"AXLabel": "&&&START&&&{}"}] + fields).encode()
+                return json.dumps([domain] + fields).encode()
+            if "screenshot" in command:
+                captures.append(permit.exists())
+                return b"\x89PNGfixture"
+            if command[0] == "helper":
+                if "--preflight" in command:
+                    if case == "ocr-error":
+                        raise OSError()
+                    return b""
+                return b"\x89PNGsafe"
+            return b""
+        args = ["audit", "axe", "device", str(folder), "helper", str(destination)]
+        with patch.object(audit, "execute", fake_execute), patch.object(audit.time, "sleep"), \
+             patch.object(audit.sys, "argv", args), patch.dict(os.environ, ANONYMOUS_CHECK="true", READER_VERIFIED="true"), \
+             contextlib.redirect_stdout(io.StringIO()) as log:
+            code = audit.main()
+        assert "fixture" not in log.getvalue()
+        if case in ("reader-error", "ocr-error"):
+            assert code == 2 and "not-run" in log.getvalue() and not permit.exists()
+        elif case in ("json", "late-error"):
+            assert code == 1 and "failed" in log.getvalue() and permit.exists()
+            assert True not in captures
+        else:
+            assert code == 0 and "verified" in log.getvalue()
+            assert captures == [False, True] and destination.read_bytes() == b"\x89PNGsafe"
+        assert destination.exists() == (case == "ok")
+
+
+for case in ("reader-error", "ocr-error", "json", "late-error", "ok"):
+    scenario(case)
+print("PASS offline audit states")

@@ -39,9 +39,22 @@ extension Page {
                     // Only a host already validated by Route.scan, never a URL.
                     try? Data(host.utf8).write(to: root.appendingPathComponent("api-host"), options: .atomic)
                 }
-                fake.anonymous = true
-                try await tap(.web)
-                return
+                // No request on launch. The external reader must first prove it can
+                // inspect this very process, capture to a pipe and run OCR.
+                let permit = root.appendingPathComponent("reader-permit")
+                guard !FileManager.default.fileExists(atPath: permit.path) else { throw Failure.unsafe }
+                try Data().write(to: root.appendingPathComponent("reader-ready"))
+                for _ in 0..<1200 {
+                    if FileManager.default.fileExists(atPath: permit.path) {
+                        try FileManager.default.removeItem(at: permit)
+                        try Data().write(to: root.appendingPathComponent("request-possible"))
+                        fake.anonymous = true
+                        try await tap(.web)
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                throw Failure.expired
             }
             if args.contains("initial") {
                 try await shot("01-trial", "锁屏再解锁")

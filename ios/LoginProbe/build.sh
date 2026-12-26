@@ -6,7 +6,7 @@ mkdir -p "$out/screens" "$out/Payload/LoginProbe.app" "$out/LoginProbe.app"
 core=(BrowserEntry.swift Core.swift Flow.swift Vault.swift Cloud.swift)
 python3 verify.py
 python3 -B tests/test_browser_audit.py
-if [[ "${ANONYMOUS_CHECK:-false}" == true ]]; then
+if [[ "${ANONYMOUS_CHECK:-false}" == true || "${READER_ONLY:-false}" == true ]]; then
   swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx14.0 tests/SafeCrop.swift -o "$out/crop"
   mkdir -p "$out/reader"
   curl --retry 2 --max-time 120 -fsSL https://github.com/cameroncooke/AXe/releases/download/v2.3.0/AXe-macOS-homebrew-v2.3.0.tar.gz -o "$out/reader.tgz"
@@ -26,14 +26,37 @@ build_app() {
     -target "$target" -import-objc-header Inflate.h -lz -O "${core[@]}" App.swift "$@" -o "$dest/LoginProbe"
 }
 sim="$out/LoginProbe.app"
-build_app iphonesimulator arm64-apple-ios16.0-simulator "$sim" iPhoneSimulator tests/Fakes.swift tests/Walk.swift
-codesign -s - --force "$sim"
 runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys
 print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and ".iOS-" in r["identifier"]][-1])')"
 device="$(xcrun simctl create Probe com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro "$runtime")"
 trap 'xcrun simctl delete "$device" >/dev/null' EXIT
 xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b >/dev/null
+if [[ "${ANONYMOUS_CHECK:-false}" == true || "${READER_ONLY:-false}" == true ]]; then
+  # Compile a separate loopback-only executable. No login code is linked.
+  fixture="$out/ReaderProbe.app"
+  mkdir "$fixture"
+  cp Info.plist "$fixture/"
+  plutil -replace CFBundleIdentifier -string com.smarthomepixel.readerfixture "$fixture/Info.plist"
+  plutil -replace CFBundleExecutable -string ReaderProbe "$fixture/Info.plist"
+  plutil -insert CFBundleSupportedPlatforms -json '["iPhoneSimulator"]' "$fixture/Info.plist"
+  plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$fixture/Info.plist"
+  xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 \
+    -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios16.0-simulator \
+    tests/ReaderProbe.swift -o "$fixture/ReaderProbe"
+  codesign -s - --force "$fixture"
+  xcrun simctl install "$device" "$fixture"
+  echo "Local-only Safari fixtures. Anonymous request not started."
+  python3 -B tests/reader_fixture.py "$out/reader/axe" "$device" "$out/crop"
+  xcrun simctl uninstall "$device" com.smarthomepixel.readerfixture
+  export READER_VERIFIED=true
+  if [[ "${READER_ONLY:-false}" == true ]]; then
+    echo "Reader-only preflight passed. No anonymous request."
+    exit 0
+  fi
+fi
+build_app iphonesimulator arm64-apple-ios16.0-simulator "$sim" iPhoneSimulator tests/Fakes.swift tests/Walk.swift
+codesign -s - --force "$sim"
 xcrun simctl install "$device" "$sim"
 id=com.smarthomepixel.loginprobe
 for phase in initial backgroundOnly missingTrial login restore empty; do
@@ -51,17 +74,15 @@ for phase in initial backgroundOnly missingTrial login restore empty; do
 done
 test "$(find "$out/screens" -name '*.png' | wc -l)" -eq 15
 for shot in "$out/screens/"*.png; do sips -g pixelWidth "$shot" | grep -q 'pixelWidth: 1170'; done
+if [[ "${ANONYMOUS_CHECK:-false}" == true ]]; then
+  python3 -B tests/browser_audit.py "$out/reader/axe" "$device" "$folder" "$out/crop" "$out/screens/12-browser-safe.png" 2>/dev/null
+  test -s "$out/screens/12-browser-safe.png"
+  exit 0
+fi
+echo "Anonymous Safari check: not-run (disabled)"
 app="$out/Payload/LoginProbe.app"
 build_app iphoneos arm64-apple-ios16.0 "$app" iPhoneOS -Xlinker -no_adhoc_codesign
 if codesign -d "$app/LoginProbe" 2>/dev/null; then exit 1; fi
 ipa="$out/LoginProbe-unsigned.ipa"
 (cd "$out" && zip -q "$ipa" Payload/LoginProbe.app/{Info.plist,LoginProbe})
 python3 verify.py "$ipa"
-
-# Separate opt-in. All compiles, synthetic tests and packaging finish before
-# the single anonymous launch. Only an audited crop can enter the artifact.
-if [[ "${ANONYMOUS_CHECK:-false}" == true ]]; then
-  if ! python3 -B tests/browser_audit.py "$out/reader/axe" "$device" "$folder" "$out/crop" "$out/screens/12-browser-safe.png" 2>/dev/null; then
-    echo "::warning::Anonymous page not verified. No web screenshot released."
-  fi
-fi

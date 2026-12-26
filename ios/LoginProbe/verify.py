@@ -23,6 +23,10 @@ assert bundle != "com.example.smarthomepixel"
 for source in root.rglob("*.swift"):
     content = source.read_text(encoding="utf-8")
     assert not re.search(r"\b(print|debugPrint|NSLog|dump|os_log)\s*\(", content) or source.name == "Checks.swift"
+    if source == root / "tests/ReaderProbe.swift":
+        assert "targetEnvironment(simulator)" in content and "xiaomi.com" not in content
+        assert content.count("http://localhost:") == 1
+        content = content.replace("http://localhost:", "")
     assert not re.search(r"/prop/set|/miotspec/action|UIPasteboard|WKWebView|http://", content) or source.name == "Checks.swift"
     assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-fA-F]{24,}", content)
 print("Source checks passed")
