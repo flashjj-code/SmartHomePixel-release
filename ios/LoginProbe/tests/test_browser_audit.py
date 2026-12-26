@@ -4,6 +4,10 @@ from browser_audit import classify
 domain = {"AXLabel": "account.xiaomi.com"}
 fields = [{"type": "TextField", "AXLabel": "Password"}, {"type": "Button", "AXLabel": "Sign in"}]
 assert classify([domain] + fields) == "controls"
+web = ["w1|tap,typeText|text-field|Password||", "w2|tap|button|Sign in||"]
+assert classify([domain, {"rows": web}]) == "controls"
+assert classify([domain, {"rows": web[1:]}]) == "no-fields"
+assert classify([domain, {"rows": web[:1]}]) == "no-login"
 assert classify([{"AXLabel": "http://localhost:8080/form"}] + fields, fixture=True) == "controls"
 assert classify([{"AXLabel": "https://account.xiaomi.com/fe/service/login"}] + fields) == "controls"
 assert classify([{"AXLabel": "http://account.xiaomi.com/fe/service/login"}] + fields) != "controls"

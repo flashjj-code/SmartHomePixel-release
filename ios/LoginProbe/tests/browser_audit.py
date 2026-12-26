@@ -67,7 +67,7 @@ def classify(tree, *, fixture=False):
                     controls.append((cells[2].lower(), cells[3].lower()))
 
     collect(tree)
-    if not any(re.search(r'textfield|text field|securetext|textbox|文本栏|输入框', r) for r, _ in controls):
+    if not any(re.search(r'text[- ]?field|securetext|textbox|文本栏|输入框', r) for r, _ in controls):
         return "no-fields"
     if not any(re.search(r'button|按钮', r) and re.fullmatch(r'sign in|log in|login|登录|登入', n.strip())
                for r, n in controls):
@@ -95,7 +95,7 @@ def inspect(axe, device, web=False, fixture=False):
     if web:
         modes.extend([("address", ["--point", p]) for p in ("195,72", "195,90", "195,60")])
         modes.extend([("content", ["--point", p]) for p in
-                      ("48,108", "80,125", "50,148", "120,171", "120,211", "100,266", "162,335")])
+                      ("48,108", "80,125", "50,148", "120,171", "120,211", "100,266", "100,285", "162,335", "165,390")])
     for name, options in modes:
         if name in ("address", "content"):
             current = classify(trees, fixture=fixture)
@@ -120,7 +120,7 @@ def inspect(axe, device, web=False, fixture=False):
                 trees.append(tree)
                 if fixture:
                     summary = json.dumps(tree, ensure_ascii=False).lower()
-                    hints = [tag for tag in ("localhost", "safari", "webview", "textfield", "button",
+                    hints = [tag for tag in ("localhost", "safari", "webview", "textfield", "text-field", "button",
                                                "password", "sign in", "start", "alert", "springboard")
                              if tag in summary]
                     print("AX mode", name, classify(trees, fixture=True), hints, flush=True)
