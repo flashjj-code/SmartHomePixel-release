@@ -38,10 +38,27 @@ func verify() throws -> Bool {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
           image.width == 1170, image.height == 2532 else { return false }
-    let readings = try strings(image)
     if CommandLine.arguments.contains("--preflight") {
-        return readings.contains { $0.0.contains("未登录") } && readings.contains { $0.0.contains("浏览页登录") }
+        // Compare the native region against this simulator's known empty-state
+        // fixture. OCR of the actual Safari form is verified separately.
+        guard let reference = CGImageSourceCreateWithData(
+                try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments.last!)) as CFData, nil),
+              let empty = CGImageSourceCreateImageAtIndex(reference, 0, nil) else { return false }
+        func pixels(_ source: CGImage) -> [UInt8]? {
+            guard let region = source.cropping(to: CGRect(x: 120, y: 820, width: 930, height: 840)),
+                  let reduced = CGContext(data: nil, width: 310, height: 280, bitsPerComponent: 8,
+                      bytesPerRow: 310, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+                  let storage = reduced.data else { return nil }
+            reduced.interpolationQuality = .high
+            reduced.draw(region, in: CGRect(x: 0, y: 0, width: 310, height: 280))
+            return Array(UnsafeBufferPointer(start: storage.assumingMemoryBound(to: UInt8.self), count: 310 * 280))
+        }
+        guard let expected = pixels(empty), let current = pixels(image) else { return false }
+        let ink = expected.indices.filter { expected[$0] < 185 }
+        guard ink.count > 200 else { return false }
+        return ink.filter { abs(Int(expected[$0]) - Int(current[$0])) < 40 }.count * 10 >= ink.count * 9
     }
+    let readings = try strings(image)
     let all = readings.map { $0.0 }.joined(separator: " ")
     guard !["&&&", "70016", "ticket", "location", "_json", "qr code", "二维码", "扫码", "scan to"].contains(where: { all.contains($0) })
         else { return false }

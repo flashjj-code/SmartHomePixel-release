@@ -194,14 +194,16 @@ def audit(progress):
     progress.stage = "accessibility"
     if "未登录" not in json.dumps(inspect(axe, device), ensure_ascii=False):
         return "reader-unavailable"
-    progress.stage = "web-reader"
-    inspect(axe, device)
+    progress.stage = "native-controls"
+    labels = json.dumps(inspect(axe, device), ensure_ascii=False)
+    if "浏览页登录" not in labels or "保存登录码" not in labels:
+        return "missing-native-controls"
     progress.stage = "screenshot-pipe"
     fixture = capture_frame(axe, device)
     if not fixture.startswith(b"\xff\xd8"):
         return "capture-unavailable"
-    progress.stage = "ocr"
-    execute([helper, "--preflight"], fixture)
+    progress.stage = "native-image-match"
+    execute([helper, "--preflight", str(folder / "11-empty.png")], fixture)
     print("Reader preflight passed", flush=True)
     if os.environ.get("ANONYMOUS_CHECK") != "true" or os.environ.get("READER_VERIFIED") != "true":
         return "disabled"

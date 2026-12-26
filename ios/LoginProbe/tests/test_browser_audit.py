@@ -54,7 +54,7 @@ def scenario(case):
                 if case == "reader-error":
                     raise OSError()
                 if not permit.exists():
-                    return json.dumps([{"AXLabel": "未登录"}]).encode()
+                    return json.dumps([{"AXLabel": "未登录"}, {"AXLabel": "浏览页登录"}, {"AXLabel": "保存登录码"}]).encode()
                 (folder / "loaded").touch()
                 if case == "late-error":
                     raise OSError()
