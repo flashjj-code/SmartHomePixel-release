@@ -81,6 +81,7 @@ public final class MijiaControlBridge: NSObject {
             guard let self else { return }
             self.screen.qr = self.fixture ? nil : state.qr.flatMap { self.makeImage($0) }
             self.stateObserver?(state)
+            if let failure = state.diagnostic { self.logEntry("state=\(state.page) failure=\(failure.rawValue)") }
             if state.page != .scan || state.scan != .waiting { self.endBackgroundTask() }
         }
         observe(UIApplication.willResignActiveNotification) { $0.hideForBackground() }

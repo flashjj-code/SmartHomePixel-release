@@ -562,6 +562,12 @@ jobs:
           trap collect_and_close EXIT
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
+          # Keychain Services gives each simulator test app its own signed identity.
+          entitlement="$RUNNER_TEMP/i1-simulator.entitlements"
+          plutil -create xml1 "$entitlement"
+          plutil -insert application-identifier -string "I1TESTTEAM.$I1_BUNDLE_ID" "$entitlement"
+          codesign --force --sign - --entitlements "$entitlement" "$I1_SIM_APP"
+          codesign --verify --strict "$I1_SIM_APP"
           xcrun simctl install "$device" "$I1_SIM_APP"
           cd ios/tests/SimulatorUI
           xcodegen generate

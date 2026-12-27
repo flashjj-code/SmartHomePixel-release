@@ -15,6 +15,11 @@ final class MijiaLocalStorage: MijiaStorage {
     }
 
     private func check(_ status: OSStatus) throws {
+        #if targetEnvironment(simulator)
+        if status != errSecSuccess && ProcessInfo.processInfo.environment["SMARTHOME_I1_DIAGNOSTIC"] == "1" {
+            NSLog("I1_ENTRY_PROBE keychain OSStatus=%d", status)
+        }
+        #endif
         switch status {
         case errSecSuccess: return
         case errSecInteractionNotAllowed: throw MijiaFailure.locked
@@ -82,7 +87,16 @@ final class MijiaLocalStorage: MijiaStorage {
         catch { throw MijiaFailure.locked }
     }
     func mark(_ value: String) throws {
-        try Data(value.utf8).write(to: path(), options: [.atomic, .completeFileProtection])
+        do {
+            try Data(value.utf8).write(to: path(), options: [.atomic, .completeFileProtection])
+        } catch {
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["SMARTHOME_I1_DIAGNOSTIC"] == "1" {
+                NSLog("I1_ENTRY_PROBE installation marker write failed code=%d", (error as NSError).code)
+            }
+            #endif
+            throw error
+        }
     }
 }
 #endif
