@@ -84,6 +84,11 @@ public final class MijiaControlBridge: NSObject {
         control.changed = { [weak self] state in
             guard let self else { return }
             self.screen.qr = self.fixture ? nil : state.qr.flatMap { self.makeImage($0) }
+            #if targetEnvironment(simulator)
+            if self.fixture && (self.screen.state.page != state.page || self.screen.state.scan != state.scan) {
+                MijiaFixtureTrace.record("page-\(state.page)-\(state.scan)")
+            }
+            #endif
             self.stateObserver?(state)
             if let failure = state.diagnostic { self.logEntry("state=\(state.page) failure=\(failure.rawValue)") }
             if state.page != .scan || state.scan != .waiting { self.endBackgroundTask() }
@@ -168,6 +173,9 @@ public final class MijiaControlBridge: NSObject {
     private func hideForBackground() {
         guard controller != nil else { return }
         privacyCover.isHidden = false
+        #if targetEnvironment(simulator)
+        MijiaFixtureTrace.record("cover-background")
+        #endif
         screen.control.foreground(false)
         if screen.state.page == .scan && screen.state.scan == .waiting && backgroundTask == .invalid {
             backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in
@@ -193,6 +201,9 @@ public final class MijiaControlBridge: NSObject {
         let hidden = UIApplication.shared.applicationState == .active && !UIScreen.main.isCaptured
         privacyCover.isHidden = hidden
         controller?.view.accessibilityElementsHidden = !hidden
+        #if targetEnvironment(simulator)
+        MijiaFixtureTrace.record(hidden ? "cover-hidden" : "cover-visible")
+        #endif
         logEntry("privacy active=\(UIApplication.shared.applicationState == .active) scene=\(String(describing: controller?.view.window?.windowScene?.activationState.rawValue)) captured=\(UIScreen.main.isCaptured) coverHidden=\(hidden) page=\(screen.state.page)")
     }
 

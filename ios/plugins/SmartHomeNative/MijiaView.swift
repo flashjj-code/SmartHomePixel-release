@@ -148,7 +148,15 @@ struct MijiaView: View {
                     .frame(minHeight: 58, alignment: .leading).padding(.leading, 14)
                     .accessibilityAddTraits(.isHeader)
                 VStack(spacing: 12) {
-                    Button(MijiaCopy.scan) { screen.control.scan() }
+                    Button(MijiaCopy.scan) {
+                        #if targetEnvironment(simulator)
+                        MijiaFixtureTrace.record("scan-hit")
+                        #endif
+                        screen.control.scan()
+                        #if targetEnvironment(simulator)
+                        MijiaFixtureTrace.record("scan-return-\(screen.control.state.page)")
+                        #endif
+                    }
                         .buttonStyle(WoodButton(primary: true, stretched: true))
                     Button(action: screen.capture) {
                         Text(MijiaCopy.skip).font(.system(size: 15, weight: .bold)).foregroundStyle(Wood.muted)

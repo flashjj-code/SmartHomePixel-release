@@ -74,11 +74,17 @@ for attachment in attachments(manifest):
 
 for folder, names in ((destination, index), (evidence, extra)):
     (folder / "index.json").write_text(json.dumps(sorted(names), indent=2), encoding="utf-8")
+# Preserve missed taps even when a different test has already failed.
+missed = []
+for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
+             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout"):
+    recorded = [event for _, test, event in events if test == case]
+    if "reminder-hit" not in recorded:
+        missed.append(case)
+        reason = "expired" if "reminder-expired" in recorded else "unconfirmed"
+        print(f"{case}: reminder {reason}")
+(evidence / "unconfirmed-reminders.json").write_text(json.dumps(missed, indent=2), encoding="utf-8")
 if test_status == 0 and len(index) != 15:
     raise ValueError(f"Expected fifteen explicitly named screenshots, got {len(index)}")
-if test_status == 0:
-    for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
-                 "testPhotoLoginHouseSwitchRefreshRestoreAndLogout"):
-        recorded = [event for _, test, event in events if test == case]
-        if "reminder-hit" not in recorded:
-            raise ValueError(f"{case}: missing simulator confirmation of reminder tap")
+if test_status == 0 and missed:
+    raise ValueError(f"Missing simulator confirmation of reminder tap: {missed}")

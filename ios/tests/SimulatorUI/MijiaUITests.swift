@@ -13,12 +13,19 @@ final class MijiaUITests: XCTestCase {
         app.launchEnvironment["SMARTHOME_I1_CASE_NAME"] = caseName
         app.launchEnvironment["SMARTHOME_I1_CASE_SCOPE"] = UUID().uuidString
         target = app
+        // Do not rotate the previous case's live app while preparing a new launch.
+        if app.state != .notRunning && app.state != .unknown {
+            trace("previous-terminate")
+            app.terminate()
+            XCTAssertEqual(app.state, .notRunning)
+            trace("previous-ended")
+        }
+        XCUIDevice.shared.orientation = .portrait
         return app
     }
 
     @MainActor private func launch(mode: String = "", method: String = #function) -> XCUIApplication {
         continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
         let app = fixture(method)
         app.launchEnvironment["SMARTHOME_I1_MODE"] = mode
         app.launch()
@@ -81,13 +88,30 @@ final class MijiaUITests: XCTestCase {
     @MainActor private func touch(_ name: String, in app: XCUIApplication, timeout: TimeInterval = 8) {
         let button = app.buttons[name].firstMatch
         let reminder = name == "删掉相册里的登录码"
+        let scan = name == "相册扫码"
+        if scan {
+            trace("scan-query")
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "scan foreground")
+            XCTAssertGreaterThan(app.frame.height, app.frame.width, "scan portrait")
+            trace("scan-foreground")
+        }
         if reminder { trace("reminder-query") }
-        XCTAssertTrue(button.waitForExistence(timeout: timeout), name)
+        // An already visible reminder can expire during two consecutive XCTest polling cycles.
+        if reminder && button.exists {
+            XCTAssertTrue(button.exists, name)
+        } else {
+            XCTAssertTrue(button.waitForExistence(timeout: timeout), name)
+        }
         if reminder { trace("reminder-visible") }
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: timeout), .completed, name)
         if reminder { trace("reminder-hittable") }
+        if scan {
+            XCTAssertTrue(button.isEnabled, name)
+            trace("scan-hittable")
+        }
         button.tap()
+        if scan { trace("scan-tap-returned") }
         if reminder {
             trace("reminder-tap-returned")
             let absent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: button)
