@@ -59,6 +59,9 @@ final class MijiaUITests: XCTestCase {
         hierarchy.lifetime = .keepAlways
         add(hierarchy)
         XCTAssertTrue(visible, "Expected a recognizable login or storage failure screen")
+        XCTAssertTrue(login.exists)
+        touch("相册扫码", in: app)
+        XCTAssertTrue(app.buttons["保存到相册"].waitForExistence(timeout: 8))
     }
 
     @MainActor private func device(_ label: String, in app: XCUIApplication) -> XCUIElement {

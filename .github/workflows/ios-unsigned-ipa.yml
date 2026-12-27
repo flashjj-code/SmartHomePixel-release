@@ -542,14 +542,18 @@ jobs:
               -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" \
               build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 \
               > "$RUNNER_TEMP/i1-ui/simulator-build.log" 2>&1
-          else
-            args+=(-skip-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic -skip-testing:MijiaUITests/MijiaUITests/testNativeStorageDiagnostic)
           fi
           device="$(xcrun simctl create I1-UI "${I1_SIM_TYPE:?}" "${I1_SIM_RUNTIME:?}")"
           collect_and_close() {
             if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
               xcrun simctl spawn "$device" log show --last 20m --style compact \
                 --predicate 'eventMessage CONTAINS "I1_ENTRY_PROBE"' > "$RUNNER_TEMP/i1-ui/app-entry.log" 2>&1 || true
+              xcrun simctl spawn "$device" log show --last 20m --style compact --info \
+                --predicate '(process IN {"SpringBoard","runningboardd","launchd_sim","securityd","testmanagerd","ReportCrash"} AND (eventMessage CONTAINS[c] "SmartHomePixel" OR eventMessage CONTAINS "i1batch1")) OR (process == "SmartHomePixel" AND messageType IN {"error","fault"})' \
+                > "$RUNNER_TEMP/i1-ui/system.log" 2>&1 || true
+              find "$HOME/Library/Logs/DiagnosticReports" -type f -name 'SmartHomePixel*.ips' \
+                -exec grep -hE '^ *("exception"|"termination"|"faultingThread"|"captureTime"|"pid") *:' {} + \
+                > "$RUNNER_TEMP/i1-ui/crashes.log" || true
               app_data="$(xcrun simctl get_app_container "$device" "$I1_BUNDLE_ID" data 2>/dev/null || true)"
               if [ -n "$app_data" ]; then
                 find "$app_data" -name godot.log -type f -exec grep -h 'I1_ENTRY_PROBE' {} + \
@@ -563,6 +567,15 @@ jobs:
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" "$I1_SIM_APP"
+          if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
+            codesign -dvv --entitlements :- "$I1_SIM_APP" 2>&1 || true
+            SIMCTL_CHILD_SMARTHOME_I1_FIXTURE=1 SIMCTL_CHILD_SMARTHOME_I1_DIAGNOSTIC=1 \
+              SIMCTL_CHILD_SMARTHOME_I1_NATIVE_STORAGE_PROBE=1 \
+              xcrun simctl launch "$device" "$I1_BUNDLE_ID" || true
+            sleep 12
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/i1-ui/direct.png" || true
+            xcrun simctl terminate "$device" "$I1_BUNDLE_ID" || true
+          fi
           cd ios/tests/SimulatorUI
           xcodegen generate
           result="$RUNNER_TEMP/i1.xcresult"

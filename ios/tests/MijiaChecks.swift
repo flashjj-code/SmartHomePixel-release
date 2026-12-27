@@ -14,25 +14,35 @@ private final class TestStorage: MijiaStorage {
     var backup: String?
     var blockedKey: String?
     var locked = false
+    var unreadable = ""
+    var writes = 0
     var failPrimary = false
     var failBackup = false
 
     func get(_ name: String) throws -> String? {
-        if locked { throw MijiaFailure.locked }
+        if locked || name == unreadable { throw MijiaFailure.locked }
         return values[name]
     }
     func put(_ name: String, _ value: String?) throws {
         if locked { throw MijiaFailure.locked }
+        writes += 1
         if name == blockedKey { throw MijiaFailure.storage }
         values[name] = value
     }
-    func marker() throws -> String? { installation }
+    func marker() throws -> String? {
+        if unreadable == "file" { throw MijiaFailure.storage }
+        return installation
+    }
     func mark(_ value: String) throws {
         if failPrimary { throw MijiaFailure.storage }
         installation = value
     }
-    func logoutBlock() throws -> String? { backup }
+    func logoutBlock() throws -> String? {
+        if unreadable == "backup" { throw MijiaFailure.signing }
+        return backup
+    }
     func setLogoutBlock(_ value: String?) throws {
+        writes += 1
         if failBackup { throw MijiaFailure.storage }
         backup = value
     }
@@ -137,6 +147,28 @@ enum Check {
     }
 
     @MainActor static func logoutFaults() async throws {
+        let fresh = TestStorage()
+        fresh.failBackup = true
+        let first = MijiaControl(api: FakeCloud(), vault: MijiaVault(fresh))
+        first.attach()
+        try require(first.state.page == .login && fresh.installation == "ready" && fresh.writes == 0,
+                    "fresh install must not write a logout block or delete credentials")
+        for source in ["file", "backup", "active", "corrupt"] {
+            let storage = TestStorage()
+            let vault = MijiaVault(storage)
+            storage.installation = "ready"
+            try vault.save(credentials("100"))
+            let saved = storage.values, writes = storage.writes
+            if source == "corrupt" { storage.installation = "invalid" }
+            storage.unreadable = source
+            let cloud = FakeCloud()
+            let ui = MijiaControl(api: cloud, vault: vault)
+            ui.attach()
+            if ui.state.page == .cleanup { ui.logout() }
+            try require(ui.state.page != .home && cloud.reads == 0 && storage.values == saved &&
+                        storage.writes == writes, "unreadable storage must not restore or erase: " + source)
+        }
+        print("PASS first install and non-destructive recovery")
         let faults = [
             LogoutFault(primary: true, description: "primary marker only"),
             LogoutFault(backup: true, description: "backup marker only"),

@@ -82,9 +82,13 @@ final class MijiaLocalStorage: MijiaStorage {
         return folder.appendingPathComponent("mijia-installation")
     }
     func marker() throws -> String? {
-        do { return String(data: try Data(contentsOf: path()), encoding: .utf8) }
+        let url = try path()
+        let data: Data
+        do { data = try Data(contentsOf: url) }
         catch CocoaError.fileReadNoSuchFile { return nil }
         catch { throw MijiaFailure.locked }
+        guard let state = String(data: data, encoding: .utf8) else { throw MijiaFailure.storage }
+        return state
     }
     func mark(_ value: String) throws {
         do {

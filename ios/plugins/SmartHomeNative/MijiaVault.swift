@@ -55,19 +55,24 @@ final class MijiaVault {
     }
 
     func load() throws -> MijiaSession? {
-        let primary = Result { try store.marker() }
-        let redundant = Result { try store.logoutBlock() }
-        let blocked = (try? primary.get()) == "clearing" || (try? redundant.get()) != nil
-        if blocked {
+        let primary = try store.marker()
+        let redundant = try store.logoutBlock()
+        if primary == "clearing" || redundant != nil {
             try resumeCleanup()
             return nil
         }
-        // Do not open the active slot unless both stores can be checked.
-        _ = try redundant.get()
-        if try primary.get() != "ready" {
-            try resumeCleanup()
+        if primary == nil {
+            // A reinstall may inherit Keychain entries, including an incomplete slot.
+            for name in ["active"] + keys("a") + keys("b") {
+                if try store.get(name) != nil {
+                    try resumeCleanup()
+                    return nil
+                }
+            }
+            try mark("ready")
             return nil
         }
+        guard primary == "ready" else { throw MijiaFailure.storage }
         guard let slot = try store.get("active") else { return nil }
         guard slot == "a" || slot == "b" else { throw MijiaFailure.storage }
         let data = try read(slot)

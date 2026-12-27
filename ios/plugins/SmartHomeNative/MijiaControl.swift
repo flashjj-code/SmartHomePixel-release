@@ -117,6 +117,7 @@ final class MijiaControl {
         do {
             credentials = try vault.load()
             needsRecovery = false
+            state = State()
             if credentials != nil {
                 state.page = .home
                 refresh()
@@ -124,13 +125,13 @@ final class MijiaControl {
         } catch MijiaFailure.locked {
             state.diagnostic = .locked
         } catch {
-            needsRecovery = false
             state.page = .cleanup
             report(error)
         }
     }
 
     func scan() {
+        guard !needsRecovery else { return }
         guard state.page == .login || state.page == .expired || state.page == .scan else { return }
         if state.page != .scan { scanOrigin = state.page }
         let id = stop()
@@ -241,6 +242,11 @@ final class MijiaControl {
     func dismissPhotoReminder() { state.cleanupPhoto = false }
 
     func logout(expired: Bool = false) {
+        // The same retry button is shown after a failed startup read.
+        if needsRecovery {
+            restore()
+            return
+        }
         _ = stop()
         credentials = nil
         ticket = nil

@@ -31,6 +31,8 @@ for attachment in attachments(manifest):
     hierarchy = diagnostic and name.startswith("i1-diagnostic-hierarchy") and suffix == ".txt"
     if not hierarchy and (not name.startswith("i1-") or suffix != ".png"):
         continue
+    if not diagnostic and name.startswith("i1-diagnostic-"):
+        continue
     safe_name = Path(name).name
     if not safe_name.endswith(suffix):
         safe_name += suffix
