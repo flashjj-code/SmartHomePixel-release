@@ -136,7 +136,7 @@ jobs:
           test -n "${SIM_LIB:-}"
           cp "$SIM_LIB" "$sim_slice"
           echo "[smoke] building simulator app"
-          xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 2>&1 | tee "$RUNNER_TEMP/xcodebuild-sim.log"
+          xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" build CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 2>&1 | tee "$RUNNER_TEMP/xcodebuild-sim.log"
           sim_app="$(find "$RUNNER_TEMP/simdd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -type d -print -quit)"
           test -n "$sim_app"
           echo "I1_SIM_APP=$sim_app" >> "$GITHUB_ENV"
@@ -540,7 +540,7 @@ jobs:
             cp "$SIM_LIB" "$export_root/SmartHomePixel.xcframework/ios-arm64_x86_64-simulator/libgodot.a"
             xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release \
               -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" \
-              build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 \
+              build CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM="" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 \
               > "$RUNNER_TEMP/i1-ui/simulator-build.log" 2>&1
           fi
           device="$(xcrun simctl create I1-UI "${I1_SIM_TYPE:?}" "${I1_SIM_RUNTIME:?}")"
@@ -568,7 +568,9 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" "$I1_SIM_APP"
           if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
+            # Simulator permissions live in Mach-O, separately from the host signature.
             codesign -dvv --entitlements :- "$I1_SIM_APP" 2>&1 || true
+            xcrun otool -l "$I1_SIM_APP/SmartHomePixel" | grep -E 'sectname (__entitlements|__ents_der)' || true
             SIMCTL_CHILD_SMARTHOME_I1_FIXTURE=1 SIMCTL_CHILD_SMARTHOME_I1_DIAGNOSTIC=1 \
               SIMCTL_CHILD_SMARTHOME_I1_NATIVE_STORAGE_PROBE=1 \
               xcrun simctl launch "$device" "$I1_BUNDLE_ID" || true
