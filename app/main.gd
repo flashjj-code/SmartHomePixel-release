@@ -44,6 +44,8 @@ func _ready():
 		_update_phone_canvas()
 		var smoke := not OS.get_environment("SMARTHOME_UI_SMOKE").is_empty()
 		var direct := smoke or "--capture" in OS.get_cmdline_user_args()
+		if OS.get_environment("SMARTHOME_I1_DIAGNOSTIC") == "1":
+			print("I1_ENTRY_PROBE phone=true direct=%s bridge=%s" % [direct, Engine.has_singleton("MijiaControlBridge")])
 		if not direct and Engine.has_singleton("MijiaControlBridge"):
 			_control = Engine.get_singleton("MijiaControlBridge")
 		else:

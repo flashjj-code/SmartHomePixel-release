@@ -26,6 +26,24 @@ final class MijiaUITests: XCTestCase {
         add(image)
     }
 
+    @MainActor func testEntryDiagnostic() {
+        let app = XCUIApplication(bundleIdentifier: "com.example.smarthomepixel.i1batch1")
+        app.launchEnvironment["SMARTHOME_I1_FIXTURE"] = "1"
+        app.launchEnvironment["SMARTHOME_I1_DIAGNOSTIC"] = "1"
+        app.launch()
+        let title = app.staticTexts["登录米家"].waitForExistence(timeout: 15)
+        saveScreenshot("i1-diagnostic-first-screen")
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "i1-diagnostic-hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        XCTAssertTrue(title, "登录米家")
+        XCTAssertTrue(app.buttons["相册扫码"].exists, "相册扫码")
+        XCTAssertTrue(app.buttons["先拍房间"].exists, "先拍房间")
+        touch("相册扫码", in: app)
+        XCTAssertTrue(app.buttons["保存到相册"].waitForExistence(timeout: 8))
+    }
+
     @MainActor private func device(_ label: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: "mijia-device")
             .matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch

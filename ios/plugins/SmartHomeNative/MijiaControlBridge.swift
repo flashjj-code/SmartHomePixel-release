@@ -17,6 +17,9 @@ public final class MijiaControlBridge: NSObject {
     private var captureRequested = false
     private var diagnosticsRequested = false
     private var returnedFromPhotoSettings = false
+    #if targetEnvironment(simulator)
+    private var lastEntryReport = ""
+    #endif
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var observers: [NSObjectProtocol] = []
     private var stateObserver: ((MijiaControl.State) -> Void)?
@@ -94,7 +97,10 @@ public final class MijiaControlBridge: NSObject {
         guard controller == nil else { return true }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         guard let window = windows.first(where: \.isKeyWindow) ?? windows.first(where: { !$0.isHidden }),
-              let root = window.rootViewController, let view = root.view else { return false }
+              let root = window.rootViewController, let view = root.view else {
+            logEntry("mount waiting windows=\(windows.count)")
+            return false
+        }
         let host = UIHostingController(rootView: MijiaView(screen: screen))
         root.addChild(host)
         host.view.backgroundColor = .clear
@@ -108,6 +114,7 @@ public final class MijiaControlBridge: NSObject {
         privacyCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.view.addSubview(privacyCover)
         controller = host
+        logEntry("mounted key=\(window.isKeyWindow) root=\(type(of: root)) hostInWindow=\(host.view.window != nil) bounds=\(host.view.bounds)")
         updateCover()
         screen.control.foreground(UIApplication.shared.applicationState == .active)
         screen.control.attach()
@@ -178,6 +185,16 @@ public final class MijiaControlBridge: NSObject {
         let hidden = UIApplication.shared.applicationState == .active && !UIScreen.main.isCaptured
         privacyCover.isHidden = hidden
         controller?.view.accessibilityElementsHidden = !hidden
+        logEntry("privacy active=\(UIApplication.shared.applicationState == .active) scene=\(String(describing: controller?.view.window?.windowScene?.activationState.rawValue)) captured=\(UIScreen.main.isCaptured) coverHidden=\(hidden) page=\(screen.state.page)")
+    }
+
+    private func logEntry(_ message: String) {
+        #if targetEnvironment(simulator)
+        guard fixture, ProcessInfo.processInfo.environment["SMARTHOME_I1_DIAGNOSTIC"] == "1",
+              lastEntryReport != message else { return }
+        lastEntryReport = message
+        NSLog("I1_ENTRY_PROBE %@", message)
+        #endif
     }
 
     private func endBackgroundTask() {
