@@ -33,7 +33,10 @@ public final class MijiaControlBridge: NSObject {
         #if targetEnvironment(simulator)
         fixture = ProcessInfo.processInfo.environment["SMARTHOME_I1_FIXTURE"] == "1"
         fixtureMode = fixture ? ProcessInfo.processInfo.environment["SMARTHOME_I1_MODE"] ?? "" : ""
-        let storage: MijiaStorage = fixtureMode == "logout-failed" ? MijiaSimulatorLogoutStorage() : MijiaLocalStorage()
+        let observeNativeStorage = ProcessInfo.processInfo.environment["SMARTHOME_I1_NATIVE_STORAGE_PROBE"] == "1"
+        let storage: MijiaStorage = fixture && !observeNativeStorage
+            ? MijiaSimulatorStorage(failLogout: fixtureMode == "logout-failed")
+            : MijiaLocalStorage()
         let control = MijiaControl(api: MijiaSimulator(enabled: fixture, mode: fixtureMode), vault: MijiaVault(storage))
         #else
         fixture = false

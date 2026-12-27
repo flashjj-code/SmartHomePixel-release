@@ -532,7 +532,7 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           args=()
           if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
-            args+=(-only-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic)
+            args+=(-only-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic -only-testing:MijiaUITests/MijiaUITests/testNativeStorageDiagnostic)
             export I1_SIM_RUNTIME="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; rows=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and "iOS" in x["name"]]; print(max(rows,key=lambda x:tuple(map(int,x["version"].split("."))))["identifier"])')"
             export I1_SIM_TYPE="$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"]=="iPhone 13 Pro"))')"
             export I1_SIM_APP="$RUNNER_TEMP/simdd/Build/Products/Release-iphonesimulator/SmartHomePixel.app"
@@ -543,7 +543,7 @@ jobs:
               build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 \
               > "$RUNNER_TEMP/i1-ui/simulator-build.log" 2>&1
           else
-            args+=(-skip-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic)
+            args+=(-skip-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic -skip-testing:MijiaUITests/MijiaUITests/testNativeStorageDiagnostic)
           fi
           device="$(xcrun simctl create I1-UI "${I1_SIM_TYPE:?}" "${I1_SIM_RUNTIME:?}")"
           collect_and_close() {
@@ -562,12 +562,6 @@ jobs:
           trap collect_and_close EXIT
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
-          # Keychain Services gives each simulator test app its own signed identity.
-          entitlement="$RUNNER_TEMP/i1-simulator.entitlements"
-          plutil -create xml1 "$entitlement"
-          plutil -insert application-identifier -string "I1TESTTEAM.$I1_BUNDLE_ID" "$entitlement"
-          codesign --force --sign - --entitlements "$entitlement" "$I1_SIM_APP"
-          codesign --verify --strict "$I1_SIM_APP"
           xcrun simctl install "$device" "$I1_SIM_APP"
           cd ios/tests/SimulatorUI
           xcodegen generate

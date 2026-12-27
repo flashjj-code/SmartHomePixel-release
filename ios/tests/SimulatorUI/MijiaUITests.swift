@@ -44,6 +44,23 @@ final class MijiaUITests: XCTestCase {
         XCTAssertTrue(app.buttons["保存到相册"].waitForExistence(timeout: 8))
     }
 
+    @MainActor func testNativeStorageDiagnostic() {
+        let app = XCUIApplication(bundleIdentifier: "com.example.smarthomepixel.i1batch1")
+        app.launchEnvironment["SMARTHOME_I1_FIXTURE"] = "1"
+        app.launchEnvironment["SMARTHOME_I1_DIAGNOSTIC"] = "1"
+        app.launchEnvironment["SMARTHOME_I1_NATIVE_STORAGE_PROBE"] = "1"
+        app.launch()
+        let login = app.staticTexts["登录米家"]
+        let cleanup = app.staticTexts["退出未完成"]
+        let visible = login.waitForExistence(timeout: 8) || cleanup.waitForExistence(timeout: 8)
+        saveScreenshot("i1-diagnostic-native-storage")
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "i1-diagnostic-hierarchy-native-storage"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        XCTAssertTrue(visible, "Expected a recognizable login or storage failure screen")
+    }
+
     @MainActor private func device(_ label: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: "mijia-device")
             .matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch

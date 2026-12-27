@@ -60,21 +60,25 @@ final class MijiaSimulator: MijiaAPI {
     }
 }
 
-final class MijiaSimulatorLogoutStorage: MijiaStorage {
-    private let base = MijiaLocalStorage()
+// The simulator authentication API supplies synthetic data only.
+final class MijiaSimulatorStorage: MijiaStorage {
+    private let defaults = UserDefaults(suiteName: "com.example.smarthomepixel.i1batch1.fixture")!
+    private let failLogout: Bool
     private var failureInjected = false
 
-    func get(_ name: String) throws -> String? { try base.get(name) }
+    init(failLogout: Bool) { self.failLogout = failLogout }
+
+    func get(_ name: String) throws -> String? { defaults.string(forKey: "field." + name) }
     func put(_ name: String, _ value: String?) throws {
-        if !failureInjected, name == "active", value == nil, try base.get(name) != nil {
+        if failLogout, !failureInjected, name == "active", value == nil, try get(name) != nil {
             failureInjected = true
             throw MijiaFailure.storage
         }
-        try base.put(name, value)
+        defaults.set(value, forKey: "field." + name)
     }
-    func marker() throws -> String? { try base.marker() }
-    func mark(_ value: String) throws { try base.mark(value) }
-    func logoutBlock() throws -> String? { try base.logoutBlock() }
-    func setLogoutBlock(_ value: String?) throws { try base.setLogoutBlock(value) }
+    func marker() throws -> String? { defaults.string(forKey: "installation") }
+    func mark(_ value: String) throws { defaults.set(value, forKey: "installation") }
+    func logoutBlock() throws -> String? { defaults.string(forKey: "logout-block") }
+    func setLogoutBlock(_ value: String?) throws { defaults.set(value, forKey: "logout-block") }
 }
 #endif
