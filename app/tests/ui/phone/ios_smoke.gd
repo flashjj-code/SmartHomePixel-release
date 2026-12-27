@@ -121,6 +121,12 @@ func _run() -> void:
 	if mode == "unsupported":
 		await _run_unsupported()
 		return
+	if mode.begins_with("restore_") and OS.get_environment("SMARTHOME_UI_SMOKE_KEYCHAIN") != "1":
+		if not Engine.has_singleton("KeychainBridge") or capture._keychain != Engine.get_singleton("KeychainBridge") or FileAccess.file_exists("user://smoke_keychain.json"):
+			_fail("native restore requires isolated system keychain")
+			finish()
+			return
+		_log("native_keychain=true")
 	if mode == "restore_pair":
 		await _run_restore_pair()
 		return
@@ -145,12 +151,12 @@ func _drive(command: String, value := 0) -> Dictionary:
 	await _frames(6)
 	return result
 
-func _expect(ok: bool, key: String, detail: Variant = "") -> void:
-	_log("detail_" + key + "=" + str(detail))
+func _expect(ok: bool, key: String, _detail: Variant = "") -> void:
+	_log("check=" + key + " passed=" + str(ok))
 	if ok:
 		_log(key + "=true")
 	else:
-		_fail(key + " " + str(detail))
+		_fail(key)
 
 # 原生视图不在 Godot 画布里，请工作流用 simctl 截整屏。
 func _native_shot(name: String) -> void:
@@ -327,7 +333,10 @@ func _run_unsupported() -> void:
 	finish()
 
 func _run_restore_pair() -> void:
-	_log("restore_pair keychain_fixture=" + str(capture._keychain != null) + " bridge_supported=" + str(capture._bridge != null))
+	if FileAccess.file_exists(SETTINGS):
+		_fail("pair fixture inherited settings")
+		finish()
+		return
 	await _wait_until(func(): return find_button("扫码连接电脑") != null, 3000)
 	await _scan_image("qr_restore.png")
 	var code_button := await _wait_button("短码一致", 15000)
@@ -336,7 +345,7 @@ func _run_restore_pair() -> void:
 		_fail("restore_pair did not reach short-code page")
 		finish()
 		return
-	_log("restore_short_code=" + _code_text())
+	_comparison("restore")
 	await _frames(2)
 	await tap(code_button)
 	var list_ready := await _wait_until(func(): return find_label("房间清单") != null, 12000)
@@ -364,8 +373,8 @@ func _run_restore_online() -> void:
 	var done := await _wait_until(func(): return not capture._connection_checking, 16000)
 	await _frames(3)
 	var offline_text := find_label_contains("暂时没连上电脑") != null
-	_log("restore_online list=" + str(list_ready) + " rooms=" + str(rooms) + " check_done=" + str(done) + " failed=" + str(capture._connection_failed) + " offline_text=" + str(offline_text) + " token=" + str(capture._client._token.size() == 32))
-	_log("debug_restore_online=" + _client_debug() + " body=" + str(capture._client.last_body) + " settings=" + str(FileAccess.get_file_as_string(SETTINGS)))
+	_log("restore_online list=" + str(list_ready) + " rooms=" + str(rooms) + " check_done=" + str(done) + " failed=" + str(capture._connection_failed) + " offline_text=" + str(offline_text) + " restored=" + str(capture._client._token.size() == 32))
+	_log("debug_restore_online=" + _client_debug())
 	if not list_ready or rooms != 15 or not done or capture._connection_failed or offline_text or capture._client._token.size() != 32:
 		_fail("restore_online did not restore 15-room list with online PC")
 	inspect("restore_online")
@@ -461,7 +470,7 @@ func _run_walkthrough() -> void:
 	await _scan_image("qr_expired.png")
 	var expired_arrived := await _wait_until(func(): return find_label("二维码已过期") != null, 10000)
 	if not expired_arrived:
-		_log("debug_qr_expired=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
+		_log("debug_qr_expired=" + _client_debug())
 	_log_pc_result("expired")
 	check_label(find_label("二维码已过期"), 20, "qr_expired_title")
 	check_label(find_label_contains("重新点「配对手机」"), 15, "qr_expired_message")
@@ -480,9 +489,9 @@ func _run_walkthrough() -> void:
 	_log_pc_result("wrong_start")
 	if wrong_button == null:
 		_fail("wrong-code page missing")
-		_log("debug_wrong=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
+		_log("debug_wrong=" + _client_debug())
 	else:
-		_log("wrong_code=" + _code_text())
+		_comparison("wrong")
 		await _tap_button("短码一致")
 		await _wait_until(func(): return find_label("短码核对失败") != null, 10000)
 		check_label(find_label("短码核对失败"), 20, "wrong_code_title")
@@ -501,9 +510,9 @@ func _run_walkthrough() -> void:
 	_log_pc_result("rescan_start")
 	if rescan_button == null:
 		_fail("rescan first code page missing")
-		_log("debug_rescan=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
+		_log("debug_rescan=" + _client_debug())
 	else:
-		_log("rescan_code=" + _code_text())
+		_comparison("rescan")
 		await _scan_image("qr_rescan.png")
 		var repair_ready := await _wait_until(func(): return find_label("需要重新生成二维码") != null, 10000)
 		var repair_text := _visible_text()
@@ -522,11 +531,11 @@ func _run_walkthrough() -> void:
 	_log_pc_result("valid_start")
 	if valid_button == null:
 		_fail("valid QR did not reach short-code page")
-		_log("debug_valid=" + _client_debug() + " page=" + _visible_text().replace("\n", " | "))
+		_log("debug_valid=" + _client_debug())
 		finish()
 		return
 	check_code_page("code_page")
-	_log("short_code=" + _code_text())
+	_comparison("valid")
 	await shot("08-short-code.png", "code_page")
 	capture._local_net_denied(3001)
 	await _frames(3)
@@ -543,11 +552,13 @@ func _run_walkthrough() -> void:
 	var key_page := await _wait_until(func(): return find_label("无法保存配对信息") != null, 12000)
 	if not key_page:
 		_fail("keychain failure page not shown")
-		_log("debug_keychain_missing=" + _client_debug() + " pair_started=" + str(capture._pairing._pair_started) + " body=" + str(capture._pairing.last_body) + " pending_code=" + str(capture._pending_code) + " pairing_code=" + str(capture._pairing.pairing_code()) + " page=" + _visible_text().replace("\n", " | "))
+		_log("debug_keychain_missing=" + _client_debug())
 		inspect("keychain_missing")
 		finish()
 		return
 	var key_texts := _visible_text()
+	if not "错误码 -34018" in key_texts or FileAccess.file_exists(SETTINGS):
+		_fail("expected unsaved pairing after injected keychain failure")
 	check_label(find_label_contains("错误码"), 15, "keychain_error_code_hint")
 	check_label(find_label_contains("重新签名"), 15, "keychain_resign_hint")
 	check_button(find_button("本次先用，不保存"), "keychain_continue_button")
@@ -785,6 +796,19 @@ func check_code_page(stage: String) -> void:
 	check_button(find_button("短码一致"), stage + "_confirm_button")
 	check_button(find_button("返回"), stage + "_back_button")
 
+# Private test IPC only. No codes in the report, console, or uploaded files.
+func _comparison(name: String) -> void:
+	var code := _code_text()
+	if code.length() != 6 or not code.is_valid_int():
+		_fail("comparison input missing")
+		return
+	var file := FileAccess.open(FIX.path_join(name + ".private"), FileAccess.WRITE)
+	if not file:
+		_fail("comparison channel unavailable")
+		return
+	file.store_string(code)
+	file.close()
+
 func _code_text() -> String:
 	var label := _code_label()
 	return label.text if label != null else ""
@@ -808,9 +832,9 @@ func _client_debug() -> String:
 	if not is_instance_valid(capture) or capture._client == null:
 		return "client=null"
 	var client = capture._pairing
-	return "hosts=%s endpoints=%d tried=%s err=%s status=%d attempts=%d resp=%s" % [
-		str(client._host_candidates), client._endpoints.size(), str(client.last_addresses_tried),
-		str(client.last_error), int(client.last_status), int(client.last_attempts), str(client.last_response)]
+	if not is_instance_valid(client):
+		return "pairing=inactive"
+	return "status=%d attempts=%d" % [int(client.last_status), int(client.last_attempts)]
 
 func _scan_image(name: String) -> void:
 	var path := ProjectSettings.globalize_path(FIX).path_join(name)
@@ -832,17 +856,30 @@ func _scan_fresh(name: String, file: String) -> void:
 	var path := fix.path_join(file)
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
-	var request := FileAccess.open(fix.path_join("need_" + name), FileAccess.WRITE)
+	var start := Time.get_ticks_msec()
+	var requested := int(Time.get_unix_time_from_system() * 1000)
+	var request := FileAccess.open(fix.path_join("need_" + name + ".tmp"), FileAccess.WRITE)
+	request.store_string(str(requested))
 	request.close()
-	_log("qr_requested=%s at=%.1f" % [file, Time.get_unix_time_from_system()])
-	if not await _wait_until(func(): return FileAccess.file_exists(path), 90000):
+	if DirAccess.rename_absolute(fix.path_join("need_" + name + ".tmp"), fix.path_join("need_" + name)) != OK:
+		_fail("QR request unavailable")
+		return
+	_log("qr_requested=%s at_ms=%d" % [name, requested])
+	var observed := [0]
+	var arrived := func():
+		if not FileAccess.file_exists(path):
+			return false
+		observed[0] = Time.get_ticks_msec() - start
+		return true
+	var supplied := await _wait_until(arrived, maxi(0, 90000 - (Time.get_ticks_msec() - start)))
+	_log("qr_delivery=%s elapsed_ms=%d" % [name, observed[0] if supplied else Time.get_ticks_msec() - start])
+	if not supplied or observed[0] > 90000:
 		_fail("workflow did not provide " + file)
 		return
 	await _scan_image(file)
 
 func _log_pc_result(name: String) -> void:
-	_log("pc_result=%s status=%d err=%s at=%.1f" % [name, int(capture._pairing.last_status),
-		str(capture._pairing.last_error), Time.get_unix_time_from_system()])
+	_log("pc_result=%s status=%d at=%.1f" % [name, int(capture._pairing.last_status), Time.get_unix_time_from_system()])
 
 func _tap_button(text: String) -> void:
 	var button := find_button(text)
@@ -902,12 +939,12 @@ func inspect(stage: String) -> void:
 		if node is Label and node.is_visible_in_tree():
 			label_count += 1
 			var font: Font = node.get_theme_font("font")
-			_log("label." + stage + "=" + node.text.replace("\n", " ") + " rect=" + str(node.size) + " font=" + (font.get_class() if font != null else "null"))
+			_log("label." + stage + " rect=" + str(node.size) + " font=" + (font.get_class() if font != null else "null"))
 	var button_count := 0
 	for node in capture.find_children("*", "Button", true, false):
 		if node is Button and node.is_visible_in_tree():
 			button_count += 1
-			_log("button." + stage + "=" + node.text + " rect=" + str(node.get_global_rect()) + " disabled=" + str(node.disabled))
+			_log("button." + stage + " rect=" + str(node.get_global_rect()) + " disabled=" + str(node.disabled))
 	_log("counts_" + stage + "=labels:" + str(label_count) + ",buttons:" + str(button_count))
 	if label_count == 0:
 		_fail(stage + " has no visible labels")
@@ -940,7 +977,7 @@ func _clipped_rect(node: Control) -> Rect2:
 func tap(control: Control) -> void:
 	var pos := control.get_global_rect().get_center()
 	pos = pos * Vector2(get_window().size) / root_visible_size()
-	_log("tap=" + control.text + " at=" + str(pos) + " rect=" + str(control.get_global_rect()))
+	_log("tap at=" + str(pos) + " rect=" + str(control.get_global_rect()))
 	for pressed in [true, false]:
 		var event := InputEventScreenTouch.new()
 		event.index = 0
@@ -1011,7 +1048,7 @@ func check_text_pixels(image: Image, stage: String) -> void:
 			var count := count_pixels(image, r, sx, sy, "dark")
 			_log("text_pixels_" + stage + "_label" + str(label_index) + "=" + str(count))
 			if count < 4:
-				_fail(stage + " label text pixels missing: " + node.text.substr(0, 12))
+				_fail(stage + " label text pixels missing")
 			label_index += 1
 	var button_index := 0
 	for node in capture.find_children("*", "Button", true, false):
@@ -1023,7 +1060,7 @@ func check_text_pixels(image: Image, stage: String) -> void:
 			var count := count_pixels(image, r.grow(-4.0), sx, sy, kind)
 			_log("text_pixels_" + stage + "_button" + str(button_index) + "=" + str(count))
 			if count < 4:
-				_fail(stage + " button text pixels missing: " + node.text)
+				_fail(stage + " button text pixels missing")
 			button_index += 1
 	var nonbg := 0
 	var total := 0

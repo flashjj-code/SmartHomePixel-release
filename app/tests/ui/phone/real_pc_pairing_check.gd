@@ -229,9 +229,10 @@ func dispose(node: Node) -> void:
 		node.queue_free()
 		await frames(3)
 
-func new_phone(keychain: Object, bridge: Object = null) -> Control:
+func new_phone(keychain: Object, bridge: Object = null, bonjour: Object = null) -> Control:
 	var flow: Control = Flow.new()
 	flow._keychain = keychain
+	flow._bonjour = bonjour
 	if bridge != null:
 		flow._bridge = bridge
 	root.add_child(flow)
@@ -254,8 +255,8 @@ func start_pc() -> Node:
 	room_map = rooms
 	pc.ws.import_catalog({"name": "隔离测试家庭", "rooms": rooms, "devices": []})
 	var published: bool = await pc.ws.publish()
-	log_line("pc_start seq=%d data_root=%s home_id=%s rooms=%d publish=%s map_version=%s connection_null=%s" % [
-		pc_sequence, pc.data_root, pc.ws.home.home_id, pc.ws.rooms().size(), str(published),
+	log_line("pc_start seq=%d rooms=%d publish=%s map_version=%s connection_null=%s" % [
+		pc_sequence, pc.ws.rooms().size(), str(published),
 		str(pc.ws.home.map_version), str(pc.connection == null)])
 	return pc
 
@@ -284,13 +285,14 @@ func pc_generate_qr(pc: Node) -> Dictionary:
 	var output: Array = []
 	var exit_code := OS.execute("python", ["-c", decode_code, png, text_path], output)
 	var text := FileAccess.get_file_as_string(text_path).strip_edges() if FileAccess.file_exists(text_path) else ""
+	if FileAccess.file_exists(text_path):
+		DirAccess.remove_absolute(text_path)
 	var decoded: Variant = JSON.parse_string(text)
 	if exit_code != 0 or not decoded is Dictionary or not decoded.get("qr") is Dictionary:
 		fail("actual PC QR decode failed")
 		return {}
 	if not evidence_dir.is_empty() and evidence_dir.path_join("pc-qr-sample.png") and not FileAccess.file_exists(evidence_dir.path_join("pc-qr-sample.png")):
 		DirAccess.copy_absolute(png, evidence_dir.path_join("pc-qr-sample.png"))
-		DirAccess.copy_absolute(text_path, evidence_dir.path_join("decoded-qr-sample.txt"))
 	return {"text": text, "decoded": decoded, "link": pc.link, "image": image}
 
 func phone_scan_qr(phone: Control, text: String) -> bool:
@@ -313,7 +315,7 @@ func run() -> void:
 		DirAccess.make_dir_recursive_absolute(evidence_dir)
 	process_frame.connect(_on_frame_tick)
 	await set_viewport(Vector2i(390, 844))
-	log_line("os=" + OS.get_name() + " user_data=" + OS.get_user_data_dir() + " evidence=" + evidence_dir)
+	log_line("os=" + OS.get_name())
 	var key_path := ProjectSettings.globalize_path("user://real-pc-keychain.json")
 	# ============ Phase A: real PC QR -> short code -> token -> 15 rooms -> scroll/drag -> capture entry ============
 	var pc: Node = await start_pc()
@@ -322,7 +324,7 @@ func run() -> void:
 		finish()
 		return
 	var decoded_a: Dictionary = qr_a.decoded
-	log_line("qrA_home_id=%s rooms=%d host=%s inner_fields=%s" % [str(decoded_a.get("home_id", "")), (decoded_a.get("rooms", {}) as Dictionary).size(), str(decoded_a.get("host", "")), JSON.stringify((decoded_a.qr as Dictionary).keys())])
+	log_line("pc_qr_decoded=" + str(not decoded_a.is_empty()))
 	var keychain := FileKeychain.new(key_path)
 	var phone := await new_phone(keychain, FixtureBridge.new())
 	phone._on_qr_scanned(qr_a.text)
@@ -334,7 +336,7 @@ func run() -> void:
 	var phone_pin := code_label(phone)
 	var pc_pin_ready := await wait_until(func(): return pc.link.pin.length() == 6 and pc.pin_label != null and pc.link.pin in str(pc.pin_label.text).replace(" ", ""), 8000)
 	var expected_pin := Pair.pin6(pc.link.session.challenge, pc.link.der, pc.link.pending.nonce)
-	log_line("short_code_phone=%s pc_link_pin=%s pc_ui_label=%s protocol_pin=%s match=%s" % [phone_pin, pc.link.pin, (str(pc.pin_label.text) if pc.pin_label != null else "<null>"), expected_pin, str(phone_pin == pc.link.pin and pc.link.pin == expected_pin)])
+	log_line("short_code_match=" + str(phone_pin == pc.link.pin and pc.link.pin == expected_pin))
 	if not pc_pin_ready or phone_pin.length() != 6 or phone_pin != pc.link.pin or pc.link.pin != expected_pin:
 		fail("Phase A: short code mismatch")
 		finish()
@@ -348,7 +350,7 @@ func run() -> void:
 		return
 	await frames(3)
 	var pc_notice := str(pc.ui.toast.text) if pc.ui.toast != null else ""
-	log_line("pc_after_pair_notice=%s pc_modal_visible=%s" % [pc_notice, str(pc.ui.modal.visible)])
+	log_line("pc_pair_confirmed=" + str(pc_notice == "手机已配对"))
 	if pc_notice != "手机已配对" or pc.ui.modal.visible:
 		fail("Phase A: real PC did not report phone paired")
 	if not pc.link.test or pc.connection != null:
@@ -368,7 +370,7 @@ func run() -> void:
 	var settings_path := ProjectSettings.globalize_path("user://capture_connection.json")
 	var settings: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(settings_path)) if FileAccess.file_exists(settings_path) else {}
 	var saved_token := str(keychain.data.get(str(settings.get("device", "")), ""))
-	log_line("settings_home_id=%s settings_hosts=%s settings_rooms=%d token_saved_len=%d" % [str(settings.get("home_id", "")), JSON.stringify(settings.get("hosts", [])), (settings.get("rooms", {}) as Dictionary).size(), saved_token.length()])
+	log_line("settings_saved=" + str(not settings.is_empty()))
 	if saved_token.length() < 40 or (settings.get("rooms", {}) as Dictionary).size() != ROOM_COUNT:
 		fail("Phase A: token/rooms not saved")
 	else:
@@ -379,7 +381,7 @@ func run() -> void:
 	var reader_ok := reader.configure_hosts(settings.get("hosts", [settings.get("host", "localhost")]), settings.get("qr", {}), str(settings.get("device", ""))) and reader.restore_token(saved_token)
 	var homes := await reader.fetch_homes()
 	var meta := await reader.fetch_home_meta(str(settings.get("home_id", "")))
-	log_line("signed_restore=%s homes=%s home_name=%s meta_rooms=%d" % [str(reader_ok), JSON.stringify(homes), str(meta.get("name", "")), (meta.get("rooms", {}) as Dictionary).size()])
+	log_line("signed_restore=" + str(reader_ok))
 	if not reader_ok or homes.is_empty() or (meta.get("rooms", {}) as Dictionary).size() != ROOM_COUNT:
 		fail("Phase A: saved token signed read failed")
 	reader.queue_free()
@@ -566,7 +568,7 @@ func run() -> void:
 		var inner: Dictionary = qr_multi.decoded.qr
 		var local_ips := IP.get_local_addresses()
 		var ordered := Sync.order_addresses(["203.0.113.10", "198.51.100.10", "192.0.2.10", "127.0.0.1"], local_ips)
-		log_line("order_addresses_sample=%s" % JSON.stringify(ordered))
+		log_line("address_count=%d" % ordered.size())
 		var multi := Sync.new()
 		root.add_child(multi)
 		var configured := multi.configure_addresses(["192.168.250.250", "127.0.0.1"], inner, "multi-phone", "localhost")
@@ -578,7 +580,7 @@ func run() -> void:
 		_tick_active = false
 		var frames_ticked := _tick_count
 		await frames(2)
-		log_line("multi_address configured=%s started=%s attempts=%d tried=%s elapsed_ms=%d frames_ticked=%d" % [str(configured), str(started), multi.last_attempts, JSON.stringify(multi.last_addresses_tried), elapsed, frames_ticked])
+		log_line("multi_address configured=%s started=%s attempts=%d elapsed_ms=%d frames_ticked=%d" % [str(configured), str(started), multi.last_attempts, elapsed, frames_ticked])
 		if not started or multi.last_attempts < 2 or MultiFirst(multi.last_addresses_tried, "192.168.250.250") == false or not multi.last_addresses_tried.has("127.0.0.1") or frames_ticked <= 0 or elapsed > 7000:
 			fail("Phase E: multiple address fallback failed")
 		else:
@@ -603,7 +605,7 @@ func run() -> void:
 			var wrong_pin := code_label(wrong_phone)
 			await press_button(find_button(wrong_phone, "短码一致"))
 			var wrong_fail := await wait_until(func(): return find_label(wrong_phone, "短码核对失败") != null, 8000)
-			log_line("wrong_code_page=%s phone_code=%s actual_pc_pin=%s failed_page=%s no_manual=%s" % [str(wrong_code_page), wrong_pin, pc.link.pin, str(wrong_fail), str(not ("手动粘贴" in visible_texts(wrong_phone)))])
+			log_line("wrong_code_page=%s failed_page=%s" % [str(wrong_code_page), str(wrong_fail)])
 			if not wrong_code_page or not wrong_fail or ("手动粘贴" in visible_texts(wrong_phone)):
 				fail("Phase F: wrong short code flow failed")
 			else:
@@ -703,10 +705,9 @@ func run() -> void:
 		fail("Phase H: unnamed home fallback failed")
 	await dispose(names_phone)
 	# peer resolve failed + retry really re-parses
-	var peer_phone := await new_phone(FileKeychain.new(key_path + "-peer"), FixtureBridge.new())
 	var fake_bonjour := FakeBonjour.new()
-	peer_phone._bonjour = fake_bonjour
-	peer_phone._peer_resolve_failed("peer-1", 3002)
+	var peer_phone := await new_phone(FileKeychain.new(key_path + "-peer"), FixtureBridge.new(), fake_bonjour)
+	fake_bonjour.peer_resolve_failed.emit("peer-1", 3002)
 	peer_phone._show_no_host()
 	await frames(2)
 	var resolve_msg_ok := find_label_contains(peer_phone, "解析电脑地址失败（错误码 3002）") != null

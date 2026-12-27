@@ -13,6 +13,17 @@ public final class KeychainBridge: NSObject {
     @objc(setSecret:account:value:)
     public func setSecret(_ service: String, account: String, value: String) -> Int {
         guard !service.isEmpty, !account.isEmpty else { return 2002 }
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        if service == "smarthomepixel.sync", env["SMARTHOME_UI_SMOKE"] == "walkthrough",
+           env["SMARTHOME_TEST_FAIL_PAIR_SAVE"] == "1" {
+            let receipt = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("PAIR_SAVE_TEST_INJECTED")
+            do { try Data("injected".utf8).write(to: receipt, options: .atomic) }
+            catch { return 2002 }
+            return Int(errSecMissingEntitlement)
+        }
+        #endif
         let match = query(service, account)
         let attributes: [String: Any] = [
             kSecValueData as String: Data(value.utf8),

@@ -13,7 +13,11 @@ var out_dir := ""
 var mode := "valid"
 var stop_file := ""
 var timeout_sec := 600
-var qr_times := ""
+func stamp(stage: String) -> void:
+	var file := FileAccess.open(out_dir.path_join("timing-" + stage), FileAccess.WRITE)
+	if file:
+		file.store_string(str(int(Time.get_unix_time_from_system() * 1000)))
+		file.close()
 
 func _initialize() -> void:
 	run.call_deferred()
@@ -30,6 +34,7 @@ func write_file(name: String, text: String) -> void:
 		f.close()
 
 func make_qr(pc: Node, file_name: String) -> bool:
+	stamp(file_name + "-begin")
 	pc.pair_phone()
 	var end := Time.get_ticks_msec() + 8000
 	while Time.get_ticks_msec() < end:
@@ -47,8 +52,7 @@ func make_qr(pc: Node, file_name: String) -> bool:
 		return false
 	if image.save_png(out_dir.path_join(file_name)) != OK:
 		return false
-	qr_times += "%s generated_at=%.1f expires=%d\n" % [file_name, Time.get_unix_time_from_system(), int(pc.link.session.expires)]
-	write_file("qr-times.txt", qr_times)
+	stamp(file_name + "-generated")
 	return true
 
 func run() -> void:
@@ -81,6 +85,14 @@ func run() -> void:
 		rooms["room%02d" % (i + 1)] = "房间%02d" % (i + 1)
 	pc.ws.import_catalog({"name": "云端隔离家庭", "rooms": rooms, "devices": []})
 	await frames(4)
+	# Bring up only the isolated listener and its identity. No session or QR yet.
+	stamp("dependency")
+	pc.start_sync()
+	if pc.link == null or not pc.link.test or pc.connection != null or not pc.link.session.is_empty():
+		write_file("harness-error.txt", "isolated PC dependency failed")
+		quit(1)
+		return
+	stamp("started")
 	write_file("harness-started.txt", "started")
 	# Wait until the workflow signals that the simulator is ready to scan, so the
 	# 180-second pairing QR TTL starts close to the phone scan.
@@ -90,6 +102,10 @@ func run() -> void:
 			quit(0)
 			return
 		await create_timer(0.05).timeout
+	if not FileAccess.file_exists(out_dir.path_join("trigger")):
+		quit(1)
+		return
+	stamp("received")
 	var ok := false
 	if mode == "valid":
 		# 旧码出完立刻换一个会话让它失效；有效码等手机要扫时再出（trigger-valid）。
@@ -100,7 +116,7 @@ func run() -> void:
 		ok = await make_qr(pc, "qr_actual.png")
 	elif mode == "rescan":
 		ok = await make_qr(pc, "qr_actual.png")
-	elif mode == "restore":
+	elif mode in ["restore", "native"]:
 		ok = await make_qr(pc, "qr_restore.png")
 	else:
 		write_file("harness-error.txt", "unknown mode " + mode)
@@ -124,6 +140,7 @@ func run() -> void:
 			break
 		loops += 1
 		if valid_pending and FileAccess.file_exists(out_dir.path_join("trigger-valid")):
+			stamp("valid-received")
 			valid_pending = false
 			if await make_qr(pc, "qr_valid.png"):
 				write_file("valid-ready.txt", "ready")
@@ -131,8 +148,9 @@ func run() -> void:
 			write_file("heartbeat.txt", "%d %d" % [Time.get_ticks_msec(), loops])
 		if pc.link != null and pc.link.pin.length() == 6 and pc.link.pin != last_pin:
 			last_pin = pc.link.pin
-			write_file("pin.txt", last_pin)
-			write_file("pin-event.txt", "%s %d" % [last_pin, Time.get_ticks_msec()])
+			# Ephemeral comparison input, never copied into reports.
+			write_file("compare.tmp", last_pin)
+			DirAccess.rename_absolute(out_dir.path_join("compare.tmp"), out_dir.path_join("compare.private"))
 		await create_timer(0.05).timeout
 	if is_instance_valid(pc):
 		pc.free()
