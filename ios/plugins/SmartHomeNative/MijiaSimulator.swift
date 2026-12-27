@@ -60,13 +60,42 @@ final class MijiaSimulator: MijiaAPI {
     }
 }
 
+// A test creates one application per case and reuses its environment on relaunch.
+enum MijiaFixtureTrace {
+    static let scope = UUID(uuidString: ProcessInfo.processInfo.environment["SMARTHOME_I1_CASE_SCOPE"] ?? "") ?? UUID()
+
+    @MainActor static func record(_ event: String) {
+        let env = ProcessInfo.processInfo.environment
+        guard env["SMARTHOME_I1_FIXTURE"] == "1", let name = env["SMARTHOME_I1_CASE_NAME"],
+              name.hasPrefix("test"), name.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) })
+        else { return }
+        let time = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
+        let line = "I1_CONTROL \(name) \(time) \(event)"
+        NSLog("%@", line)
+        guard let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = root.appendingPathComponent("i1-control-events.log")
+        if let file = try? FileHandle(forWritingTo: url) {
+            defer { try? file.close() }
+            do {
+                try file.seekToEnd()
+                try file.write(contentsOf: Data((line + "\n").utf8))
+            } catch { NSLog("I1_CONTROL trace_write_failed") }
+        } else {
+            try? Data((line + "\n").utf8).write(to: url, options: .atomic)
+        }
+    }
+}
+
 // The simulator authentication API supplies synthetic data only.
 final class MijiaSimulatorStorage: MijiaStorage {
-    private let defaults = UserDefaults(suiteName: "com.example.smarthomepixel.i1batch1.fixture")!
+    private let defaults: UserDefaults
     private let failLogout: Bool
     private var failureInjected = false
 
-    init(failLogout: Bool) { self.failLogout = failLogout }
+    init(failLogout: Bool, scope: String) {
+        self.failLogout = failLogout
+        defaults = UserDefaults(suiteName: "com.example.smarthomepixel.i1batch1.fixture." + scope)!
+    }
 
     func get(_ name: String) throws -> String? { defaults.string(forKey: "field." + name) }
     func put(_ name: String, _ value: String?) throws {

@@ -1,22 +1,99 @@
 import XCTest
 
 final class MijiaUITests: XCTestCase {
-    @MainActor private func launch(mode: String = "") -> XCUIApplication {
+    @MainActor private var target: XCUIApplication?
+    @MainActor private var caseName = ""
+    @MainActor private var collecting = false
+    @MainActor private var issueNumber = 0
+
+    @MainActor private func fixture(_ method: String) -> XCUIApplication {
+        let app = XCUIApplication(bundleIdentifier: "com.example.smarthomepixel.i1batch1")
+        caseName = String(method.prefix(while: { $0.isLetter }))
+        app.launchEnvironment["SMARTHOME_I1_FIXTURE"] = "1"
+        app.launchEnvironment["SMARTHOME_I1_CASE_NAME"] = caseName
+        app.launchEnvironment["SMARTHOME_I1_CASE_SCOPE"] = UUID().uuidString
+        target = app
+        return app
+    }
+
+    @MainActor private func launch(mode: String = "", method: String = #function) -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
-        let app = XCUIApplication(bundleIdentifier: "com.example.smarthomepixel.i1batch1")
-        app.launchEnvironment["SMARTHOME_I1_FIXTURE"] = "1"
+        let app = fixture(method)
         app.launchEnvironment["SMARTHOME_I1_MODE"] = mode
         app.launch()
         return app
     }
 
+    @MainActor private func trace(_ event: String) {
+        let time = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
+        print("I1_CONTROL \(caseName) \(time) \(event)")
+    }
+
+    // Take a single snapshot. Never include arbitrary labels, values, identifiers or debugDescription.
+    @MainActor private func hierarchy(_ app: XCUIApplication) -> String {
+        let allowed: Set<String> = [
+            "登录米家", "相册扫码", "先拍房间", "保存到相册", "保存到相册？", "打开米家", "保存", "取消",
+            "返回", "取码失败", "重新取码", "请允许添加照片", "去设置", "没有房子", "没有设备", "更多",
+            "删掉相册里的登录码", "退出未完成", "退出登录", "退出", "重试", "诊断", "刷新设备", "关闭",
+            "示例甲屋", "示例乙屋", "示例书房", "示例客厅", "示例甲屋，切换房子", "示例乙屋，切换房子"
+        ]
+        guard let root = try? app.snapshot() else { return "snapshot unavailable" }
+        var lines = [String]()
+        func visit(_ node: XCUIElementSnapshot, depth: Int) {
+            let label = allowed.contains(node.label) ? node.label : (node.identifier == "mijia-device" ? "mijia-device" : "-")
+            let frame = node.frame
+            let rect = [frame.minX, frame.minY, frame.width, frame.height].map {
+                $0.isFinite && abs($0) < 10000 ? String(Int($0.rounded())) : "?"
+            }.joined(separator: ",")
+            lines.append("\(depth) type=\(node.elementType.rawValue) enabled=\(node.isEnabled) frame=\(rect) label=\(label)")
+            for child in node.children { visit(child, depth: depth + 1) }
+        }
+        visit(root, depth: 0)
+        return lines.joined(separator: "\n")
+    }
+
+    override func record(_ issue: XCTIssue) {
+        // continueAfterFailure may stop the case inside super.record.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { captureFailure() }
+        } else {
+            DispatchQueue.main.sync { self.captureFailure() }
+        }
+        super.record(issue)
+    }
+
+    @MainActor private func captureFailure() {
+        guard !collecting, let app = target else { return }
+        collecting = true
+        defer { collecting = false }
+        issueNumber += 1
+        trace("failure-\(issueNumber)")
+        let suffix = "\(caseName)-\(issueNumber)"
+        // This runner only uses a fresh simulator, fake cloud and blank login code view.
+        saveScreenshot("i1-failure-screen-" + suffix)
+        let tree = XCTAttachment(string: hierarchy(app))
+        tree.name = "i1-failure-hierarchy-" + suffix
+        tree.lifetime = .keepAlways
+        add(tree)
+    }
+
     @MainActor private func touch(_ name: String, in app: XCUIApplication, timeout: TimeInterval = 8) {
         let button = app.buttons[name].firstMatch
+        let reminder = name == "删掉相册里的登录码"
+        if reminder { trace("reminder-query") }
         XCTAssertTrue(button.waitForExistence(timeout: timeout), name)
+        if reminder { trace("reminder-visible") }
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: timeout), .completed, name)
+        if reminder { trace("reminder-hittable") }
         button.tap()
+        if reminder {
+            trace("reminder-tap-returned")
+            let absent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [absent], timeout: timeout), .completed, name)
+            trace("reminder-absent")
+        }
     }
 
     @MainActor private func saveScreenshot(_ name: String) {
@@ -27,13 +104,12 @@ final class MijiaUITests: XCTestCase {
     }
 
     @MainActor func testEntryDiagnostic() {
-        let app = XCUIApplication(bundleIdentifier: "com.example.smarthomepixel.i1batch1")
-        app.launchEnvironment["SMARTHOME_I1_FIXTURE"] = "1"
+        let app = fixture(#function)
         app.launchEnvironment["SMARTHOME_I1_DIAGNOSTIC"] = "1"
         app.launch()
         let title = app.staticTexts["登录米家"].waitForExistence(timeout: 15)
         saveScreenshot("i1-diagnostic-first-screen")
-        let hierarchy = XCTAttachment(string: app.debugDescription)
+        let hierarchy = XCTAttachment(string: self.hierarchy(app))
         hierarchy.name = "i1-diagnostic-hierarchy"
         hierarchy.lifetime = .keepAlways
         add(hierarchy)
@@ -45,8 +121,7 @@ final class MijiaUITests: XCTestCase {
     }
 
     @MainActor func testNativeStorageDiagnostic() {
-        let app = XCUIApplication(bundleIdentifier: "com.example.smarthomepixel.i1batch1")
-        app.launchEnvironment["SMARTHOME_I1_FIXTURE"] = "1"
+        let app = fixture(#function)
         app.launchEnvironment["SMARTHOME_I1_DIAGNOSTIC"] = "1"
         app.launchEnvironment["SMARTHOME_I1_NATIVE_STORAGE_PROBE"] = "1"
         app.launch()
@@ -54,7 +129,7 @@ final class MijiaUITests: XCTestCase {
         let cleanup = app.staticTexts["退出未完成"]
         let visible = login.waitForExistence(timeout: 8) || cleanup.waitForExistence(timeout: 8)
         saveScreenshot("i1-diagnostic-native-storage")
-        let hierarchy = XCTAttachment(string: app.debugDescription)
+        let hierarchy = XCTAttachment(string: self.hierarchy(app))
         hierarchy.name = "i1-diagnostic-hierarchy-native-storage"
         hierarchy.lifetime = .keepAlways
         add(hierarchy)
@@ -74,6 +149,7 @@ final class MijiaUITests: XCTestCase {
         touch("保存到相册", in: app)
         touch("保存", in: app)
         touch("打开米家", in: app)
+        touch("删掉相册里的登录码", in: app)
     }
 
     @MainActor private func signOut(_ app: XCUIApplication) {
@@ -110,7 +186,6 @@ final class MijiaUITests: XCTestCase {
         signIn(app)
         XCTAssertTrue(app.staticTexts["没有房子"].waitForExistence(timeout: 6))
         XCTAssertFalse(device("示例台灯", in: app).exists)
-        if app.buttons["删掉相册里的登录码"].exists { touch("删掉相册里的登录码", in: app) }
         saveScreenshot("i1-04-empty-home-portrait")
         turnLandscape(app)
         saveScreenshot("i1-04-empty-home-landscape")
@@ -128,7 +203,6 @@ final class MijiaUITests: XCTestCase {
         let app = launch(mode: "logout-failed")
         signIn(app)
         XCTAssertTrue(device("示例台灯", in: app).waitForExistence(timeout: 8))
-        if app.buttons["删掉相册里的登录码"].exists { touch("删掉相册里的登录码", in: app) }
         Thread.sleep(forTimeInterval: 0.5)
         signOut(app)
         XCTAssertTrue(app.staticTexts["退出未完成"].waitForExistence(timeout: 6))
@@ -150,7 +224,6 @@ final class MijiaUITests: XCTestCase {
         let app = launch(mode: "logout-failed")
         signIn(app)
         XCTAssertTrue(device("示例台灯", in: app).waitForExistence(timeout: 8))
-        if app.buttons["删掉相册里的登录码"].exists { touch("删掉相册里的登录码", in: app) }
         Thread.sleep(forTimeInterval: 0.5)
         signOut(app)
         touch("诊断", in: app)
@@ -204,9 +277,9 @@ final class MijiaUITests: XCTestCase {
         touch("保存到相册", in: app)
         touch("保存", in: app)
         touch("打开米家", in: app)
+        touch("删掉相册里的登录码", in: app)
         XCTAssertTrue(device("执行中", in: app).waitForExistence(timeout: 10))
         XCTAssertFalse(device("结果未知", in: app).exists)
-        if app.buttons["删掉相册里的登录码"].exists { touch("删掉相册里的登录码", in: app) }
         XCTAssertTrue(app.buttons["示例乙屋，切换房子"].exists)
         saveScreenshot("i1-01-list-portrait")
         // House chooser and completed refresh apply the agreed debounce interval.

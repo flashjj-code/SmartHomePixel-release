@@ -95,10 +95,19 @@ struct MijiaView: View {
                         }
                 }
                 if state.cleanupPhoto && overlay == nil {
-                    Button(MijiaCopy.cleanupPhoto) { screen.control.dismissPhotoReminder() }
+                    Button(MijiaCopy.cleanupPhoto) {
+                        #if targetEnvironment(simulator)
+                        MijiaFixtureTrace.record("reminder-hit")
+                        #endif
+                        screen.control.dismissPhotoReminder()
+                    }
                         .buttonStyle(WoodButton())
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 12)
+                        #if targetEnvironment(simulator)
+                        .onAppear { MijiaFixtureTrace.record("reminder-appeared") }
+                        .onDisappear { MijiaFixtureTrace.record("reminder-disappeared") }
+                        #endif
                 }
             }
             .foregroundStyle(Wood.ink)
@@ -123,6 +132,9 @@ struct MijiaView: View {
             guard state.cleanupPhoto else { return }
             do {
                 try await Task.sleep(for: .milliseconds(3500))
+                #if targetEnvironment(simulator)
+                MijiaFixtureTrace.record("reminder-expired")
+                #endif
                 screen.control.dismissPhotoReminder()
             } catch { return }
         }

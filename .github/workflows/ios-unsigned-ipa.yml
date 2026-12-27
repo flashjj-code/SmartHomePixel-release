@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       i1_diagnostic:
-        description: "Run only the synthetic I1 entry probe"
+        description: "Run all I1 simulator UI cases without capture smoke or packaging"
         type: boolean
         default: false
 permissions:
@@ -28,6 +28,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Run I1 fake cloud and native contract checks
+        if: ${{ !inputs.i1_diagnostic }}
         shell: bash
         run: |
           set -euo pipefail
@@ -83,7 +84,7 @@ jobs:
           bash ios/plugins/SmartHomeNative/build_xcframework.sh "$GODOT_SOURCE" release
           native=app/ios/plugins/SmartHomeNative/SmartHomeNative.release.xcframework
           test -d "$native"
-          for marker in SMARTHOME_TEST_FAIL_PAIR_SAVE PAIR_SAVE_TEST_INJECTED; do
+          for marker in SMARTHOME_TEST_FAIL_PAIR_SAVE PAIR_SAVE_TEST_INJECTED SMARTHOME_I1_CASE_SCOPE; do
             grep -aFq "$marker" "$native/ios-arm64-simulator/libSmartHomeNative.a"
             test -s "$native/ios-arm64/libSmartHomeNative.a"
             if grep -aFq "$marker" "$native/ios-arm64/libSmartHomeNative.a"; then exit 1; fi
@@ -108,11 +109,12 @@ jobs:
           echo "APP_PATH=$app" >> "$GITHUB_ENV"
           # Verify the device executable even if smoke fails and packaging is blocked.
           test -s "$app/SmartHomePixel"
-          if grep -aEq 'SMARTHOME_TEST_FAIL_PAIR_SAVE|PAIR_SAVE_TEST_INJECTED' "$app/SmartHomePixel"; then
+          if grep -aEq 'SMARTHOME_TEST_FAIL_PAIR_SAVE|PAIR_SAVE_TEST_INJECTED|SMARTHOME_I1_CASE_SCOPE' "$app/SmartHomePixel"; then
             echo "Simulator fault injection leaked into device build" >&2
             exit 1
           fi
       - name: Run phone entry checks
+        if: ${{ !inputs.i1_diagnostic }}
         shell: bash
         run: |
           set -euo pipefail
@@ -550,7 +552,7 @@ jobs:
           # Older Bash treats an empty array as unset under nounset.
           args=(-resultBundlePath "$result")
           if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
-            args+=(-only-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic -only-testing:MijiaUITests/MijiaUITests/testNativeStorageDiagnostic)
+            args+=(-only-testing:MijiaUITests)
           fi
           if [ -z "${I1_SIM_RUNTIME:-}" ] || [ -z "${I1_SIM_TYPE:-}" ]; then
             export I1_SIM_RUNTIME="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; rows=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and "iOS" in x["name"]]; print(max(rows,key=lambda x:tuple(map(int,x["version"].split("."))))["identifier"])')"
@@ -566,22 +568,16 @@ jobs:
               > "$RUNNER_TEMP/i1-ui/simulator-build.log" 2>&1
           fi
           device="$(xcrun simctl create I1-UI "${I1_SIM_TYPE:?}" "${I1_SIM_RUNTIME:?}")"
-          collect_and_close() {
-            if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
-              xcrun simctl spawn "$device" log show --last 20m --style compact \
-                --predicate 'eventMessage CONTAINS "I1_ENTRY_PROBE"' > "$RUNNER_TEMP/i1-ui/app-entry.log" 2>&1 || true
-              xcrun simctl spawn "$device" log show --last 20m --style compact --info \
-                --predicate '(process IN {"SpringBoard","runningboardd","launchd_sim","securityd","testmanagerd","ReportCrash"} AND (eventMessage CONTAINS[c] "SmartHomePixel" OR eventMessage CONTAINS "i1batch1")) OR (process == "SmartHomePixel" AND messageType IN {"error","fault"})' \
-                > "$RUNNER_TEMP/i1-ui/system.log" 2>&1 || true
-              find "$HOME/Library/Logs/DiagnosticReports" -type f -name 'SmartHomePixel*.ips' \
-                -exec grep -hE '^ *("exception"|"termination"|"faultingThread"|"captureTime"|"pid") *:' {} + \
-                > "$RUNNER_TEMP/i1-ui/crashes.log" || true
-              app_data="$(xcrun simctl get_app_container "$device" "$I1_BUNDLE_ID" data 2>/dev/null || true)"
-              if [ -n "$app_data" ]; then
-                find "$app_data" -name godot.log -type f -exec grep -h 'I1_ENTRY_PROBE' {} + \
-                  > "$RUNNER_TEMP/i1-ui/godot-entry.log" 2>&1 || true
-              fi
+          collect_timeline() {
+            local app_data
+            app_data="$(xcrun simctl get_app_container "$device" "$I1_BUNDLE_ID" data 2>/dev/null || true)"
+            if [ -n "$app_data" ] && [ -f "$app_data/Documents/i1-control-events.log" ]; then
+              grep -E '^I1_CONTROL test[A-Za-z]+ [0-9]+[.][0-9]+ (storage-(native|synthetic)|attached-(login|scan|home|cleanup|expired)|reminder-(appeared|hit|disappeared|expired))$' \
+                "$app_data/Documents/i1-control-events.log" > "$RUNNER_TEMP/i1-ui/app-timeline.log" || true
             fi
+          }
+          collect_and_close() {
+            collect_timeline || true
             xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
             xcrun simctl delete "$device" >/dev/null 2>&1 || true
           }
@@ -593,12 +589,6 @@ jobs:
             # Simulator permissions live in Mach-O, separately from the host signature.
             codesign -dvv --entitlements :- "$I1_SIM_APP" 2>&1 || true
             xcrun otool -l "$I1_SIM_APP/SmartHomePixel" | grep -E 'sectname (__entitlements|__ents_der)' || true
-            SIMCTL_CHILD_SMARTHOME_I1_FIXTURE=1 SIMCTL_CHILD_SMARTHOME_I1_DIAGNOSTIC=1 \
-              SIMCTL_CHILD_SMARTHOME_I1_NATIVE_STORAGE_PROBE=1 \
-              xcrun simctl launch "$device" "$I1_BUNDLE_ID" || true
-            sleep 12
-            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/i1-ui/direct.png" || true
-            xcrun simctl terminate "$device" "$I1_BUNDLE_ID" || true
           fi
           cd ios/tests/SimulatorUI
           xcodegen generate
@@ -607,6 +597,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/i1-uitest-dd" \
             "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" || status=$?
+          collect_timeline
           if [ -d "$result" ]; then
             xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/i1-ui/test-summary.json"
             xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/i1-attachments"

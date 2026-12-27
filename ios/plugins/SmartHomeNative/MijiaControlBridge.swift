@@ -35,8 +35,9 @@ public final class MijiaControlBridge: NSObject {
         fixtureMode = fixture ? ProcessInfo.processInfo.environment["SMARTHOME_I1_MODE"] ?? "" : ""
         let observeNativeStorage = ProcessInfo.processInfo.environment["SMARTHOME_I1_NATIVE_STORAGE_PROBE"] == "1"
         let storage: MijiaStorage = fixture && !observeNativeStorage
-            ? MijiaSimulatorStorage(failLogout: fixtureMode == "logout-failed")
+            ? MijiaSimulatorStorage(failLogout: fixtureMode == "logout-failed", scope: MijiaFixtureTrace.scope.uuidString)
             : MijiaLocalStorage()
+        MijiaFixtureTrace.record(observeNativeStorage ? "storage-native" : "storage-synthetic")
         let control = MijiaControl(api: MijiaSimulator(enabled: fixture, mode: fixtureMode), vault: MijiaVault(storage))
         #else
         fixture = false
@@ -122,6 +123,9 @@ public final class MijiaControlBridge: NSObject {
         updateCover()
         screen.control.foreground(UIApplication.shared.applicationState == .active)
         screen.control.attach()
+        #if targetEnvironment(simulator)
+        MijiaFixtureTrace.record("attached-\(screen.control.state.page)")
+        #endif
         return true
     }
 
