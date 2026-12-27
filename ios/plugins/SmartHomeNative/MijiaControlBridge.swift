@@ -15,15 +15,23 @@ public final class MijiaControlBridge: NSObject {
     private var controller: UIHostingController<MijiaView>?
     private let privacyCover = UIView()
     private var captureRequested = false
+    private var diagnosticsRequested = false
+    private var returnedFromPhotoSettings = false
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var observers: [NSObjectProtocol] = []
     private var stateObserver: ((MijiaControl.State) -> Void)?
     private let fixture: Bool
+    #if targetEnvironment(simulator)
+    private let fixtureMode: String
+    private var fixtureDeniedPhoto = false
+    #endif
 
     public override init() {
         #if targetEnvironment(simulator)
         fixture = ProcessInfo.processInfo.environment["SMARTHOME_I1_FIXTURE"] == "1"
-        let control = MijiaControl(api: MijiaSimulator(enabled: fixture), vault: MijiaVault(MijiaLocalStorage()))
+        fixtureMode = fixture ? ProcessInfo.processInfo.environment["SMARTHOME_I1_MODE"] ?? "" : ""
+        let storage: MijiaStorage = fixtureMode == "logout-failed" ? MijiaSimulatorLogoutStorage() : MijiaLocalStorage()
+        let control = MijiaControl(api: MijiaSimulator(enabled: fixture, mode: fixtureMode), vault: MijiaVault(storage))
         #else
         fixture = false
         let control = MijiaControl(api: MijiaCloud(), vault: MijiaVault(MijiaLocalStorage()))
@@ -42,6 +50,7 @@ public final class MijiaControlBridge: NSObject {
         }
         #endif
         screen.capture = { [weak self] in self?.captureRequested = true }
+        screen.diagnostics = { [weak self] in self?.diagnosticsRequested = true }
         screen.save = { [weak self] in
             self?.screen.control.savePhoto { [weak self] url, check in
                 guard let self else { throw CancellationError() }
@@ -53,13 +62,21 @@ public final class MijiaControlBridge: NSObject {
             self?.screen.control.waitForConfirmation { [weak self] in await self?.openMijia() ?? false }
         }
         screen.settings = { [weak self] in
-            guard self?.fixture == false, let url = URL(string: UIApplication.openSettingsURLString) else { return }
-            UIApplication.shared.open(url)
+            guard let self else { return }
+            if self.fixture {
+                self.screen.control.photoPermissionChanged()
+                return
+            }
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            self.returnedFromPhotoSettings = true
+            UIApplication.shared.open(url) { [weak self] opened in
+                if !opened { self?.returnedFromPhotoSettings = false }
+            }
         }
         stateObserver = control.changed
         control.changed = { [weak self] state in
             guard let self else { return }
-            self.screen.qr = state.qr.flatMap { self.makeImage($0) }
+            self.screen.qr = self.fixture ? nil : state.qr.flatMap { self.makeImage($0) }
             self.stateObserver?(state)
             if state.page != .scan || state.scan != .waiting { self.endBackgroundTask() }
         }
@@ -114,6 +131,12 @@ public final class MijiaControlBridge: NSObject {
         return requested
     }
 
+    @objc public func takeDiagnosticsRequest() -> Bool {
+        let requested = diagnosticsRequested
+        diagnosticsRequested = false
+        return requested
+    }
+
     @objc public func shutdown() {
         hideControl()
         monitor.cancel()
@@ -145,7 +168,8 @@ public final class MijiaControlBridge: NSObject {
         endBackgroundTask()
         updateCover()
         screen.control.foreground(true)
-        if PHPhotoLibrary.authorizationStatus(for: .addOnly) == .authorized {
+        if returnedFromPhotoSettings {
+            returnedFromPhotoSettings = false
             screen.control.photoPermissionChanged()
         }
     }
@@ -197,6 +221,10 @@ public final class MijiaControlBridge: NSObject {
         #if targetEnvironment(simulator)
         guard fixture else { throw MijiaFailure.denied }
         try check()
+        if fixtureMode == "photo-denied", !fixtureDeniedPhoto {
+            fixtureDeniedPhoto = true
+            throw MijiaFailure.denied
+        }
         #else
         guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
             throw MijiaFailure.denied

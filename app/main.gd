@@ -26,6 +26,7 @@ var _phone := false
 var _control: Object
 var _control_visible := false
 var _capture: Capture
+var _capture_diagnostics := false
 
 func background():
 	var sprite := Sprite2D.new()
@@ -85,11 +86,13 @@ func _ready():
 	get_viewport().size_changed.connect(resize_room)
 	add_child(preload("res://ui/controls.gd").new())
 
-func _open_capture() -> void:
+func _open_capture(diagnostics_only := false) -> void:
 	if is_instance_valid(_capture):
 		return
 	var capture := Capture.new()
 	capture.name = "Capture"
+	capture.diagnostics_only = diagnostics_only
+	_capture_diagnostics = diagnostics_only
 	if OS.get_environment("SMARTHOME_UI_SMOKE_SUPPORTED") == "1":
 		capture._bridge = load("res://tests/ui/phone/smoke_bridge.gd").new()
 	if OS.get_environment("SMARTHOME_UI_SMOKE_KEYCHAIN") == "1":
@@ -101,11 +104,12 @@ func _open_capture() -> void:
 	add_child(capture)
 
 func _close_capture() -> void:
-	if not is_instance_valid(_capture) or not _capture.can_return_to_control():
+	if not is_instance_valid(_capture) or not (_capture_diagnostics or _capture.can_return_to_control()):
 		return
 	remove_child(_capture)
 	_capture.queue_free()
 	_capture = null
+	_capture_diagnostics = false
 
 func _phone_mode() -> bool:
 	return OS.has_feature("mobile") or "--capture" in OS.get_cmdline_user_args()
@@ -171,6 +175,10 @@ func _process(delta):
 	elif _control and not is_instance_valid(_capture):
 		if not _control_visible:
 			_control_visible = _control.show_control()
+		elif _control.take_diagnostics_request():
+			_control.hide_control()
+			_control_visible = false
+			_open_capture(true)
 		elif _control.take_capture_request():
 			_control.hide_control()
 			_control_visible = false

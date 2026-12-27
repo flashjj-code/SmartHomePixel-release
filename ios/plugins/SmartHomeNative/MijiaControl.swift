@@ -11,6 +11,7 @@ final class MijiaControl {
         var scan: Scan = .fetching
         var load: Load = .idle
         var homes: [MijiaHome] = []
+        var homesResolved = false
         var selected: MijiaHome?
         var inventory: MijiaInventory?
         var qr: URL?
@@ -72,6 +73,7 @@ final class MijiaControl {
         _ = stop()
         ticket = nil
         deadline = nil
+        if state.cleanupPhoto { state.cleanupPhoto = false }
         if state.page == .scan {
             state = State(page: scanOrigin)
         }
@@ -301,6 +303,7 @@ final class MijiaControl {
                     }
                     var next = state
                     next.homes = homes
+                    next.homesResolved = true
                     next.selected = selected
                     next.inventory = selected.flatMap { cached[$0.id] }
                     state = next

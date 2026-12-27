@@ -3,6 +3,20 @@ options:
   deploymentTarget:
     iOS: "16.0"
 targets:
+  MijiaLogoutTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - MijiaLogoutTests.swift
+      - ../MijiaChecks.swift
+      - ../../plugins/SmartHomeNative/MijiaWire.swift
+      - ../../plugins/SmartHomeNative/MijiaVault.swift
+      - ../../plugins/SmartHomeNative/MijiaInventory.swift
+      - ../../plugins/SmartHomeNative/MijiaControl.swift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.logouttests
+      GENERATE_INFOPLIST_FILE: YES
+      SWIFT_VERSION: "5.0"
   MijiaUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -13,10 +27,19 @@ targets:
       GENERATE_INFOPLIST_FILE: YES
       SWIFT_VERSION: "5.0"
 schemes:
+  MijiaLogoutTests:
+    build:
+      targets:
+        MijiaLogoutTests: [test]
+    test:
+      targets:
+        - MijiaLogoutTests
   MijiaUITests:
     build:
       targets:
         MijiaUITests: [test]
+        MijiaLogoutTests: [test]
     test:
       targets:
         - MijiaUITests
+        - MijiaLogoutTests

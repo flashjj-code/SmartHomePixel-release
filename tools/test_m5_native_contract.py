@@ -14,7 +14,7 @@ METHODS = {
     "KeychainBridge": ("set_secret", "get_secret", "delete_secret"),
     "BonjourBridge": ("start_browse", "stop_browse", "resolve_peer"),
     "QRScannerBridge": ("start_scan", "stop_scan", "scan_image"),
-    "MijiaControlBridge": ("show_control", "hide_control", "take_capture_request"),
+    "MijiaControlBridge": ("show_control", "hide_control", "take_capture_request", "take_diagnostics_request"),
 }
 
 
@@ -51,6 +51,8 @@ def verify():
         assert swift_source.name in build, swift_source.name
     mijia_storage = (PLUGIN / "MijiaStorage.swift").read_text(encoding="utf-8")
     assert '"smarthomepixel.mijia"' in mijia_storage
+    assert '"smarthomepixel.mijia.logout"' in mijia_storage
+    assert "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in mijia_storage
     assert "kSecAttrAccessibleWhenUnlockedThisDeviceOnly" in mijia_storage
     assert "kSecAttrSynchronizable as String: false" in mijia_storage
     keychain = (PLUGIN / "KeychainBridge.swift").read_text(encoding="utf-8")

@@ -2,11 +2,20 @@
 import Foundation
 
 @MainActor
-struct MijiaSimulator: MijiaAPI {
+final class MijiaSimulator: MijiaAPI {
     let enabled: Bool
+    let mode: String
+    private var startCount = 0
+
+    init(enabled: Bool, mode: String) {
+        self.enabled = enabled
+        self.mode = mode
+    }
 
     func start() async throws -> MijiaTicket {
         guard enabled else { throw MijiaFailure.disconnected }
+        startCount += 1
+        if mode == "code-failed", startCount == 1 { throw MijiaFailure.disconnected }
         return MijiaTicket(qr: URL(string: "https://example.invalid/photofixture")!,
             poll: URL(string: "https://example.invalid/pollfixture")!, base: [:])
     }
@@ -26,6 +35,7 @@ struct MijiaSimulator: MijiaAPI {
         guard enabled else { throw MijiaFailure.disconnected }
         switch api {
         case .homes:
+            if mode == "empty" { return ["homelist": [JSON]()] }
             return ["homelist": [
                 ["id": "20", "uid": "100", "name": "示例乙屋", "roomlist": [
                     ["id": "101", "name": "示例客厅", "dids": ["1001"]],
@@ -48,5 +58,23 @@ struct MijiaSimulator: MijiaAPI {
             }
         }
     }
+}
+
+final class MijiaSimulatorLogoutStorage: MijiaStorage {
+    private let base = MijiaLocalStorage()
+    private var failureInjected = false
+
+    func get(_ name: String) throws -> String? { try base.get(name) }
+    func put(_ name: String, _ value: String?) throws {
+        if !failureInjected, name == "active", value == nil, try base.get(name) != nil {
+            failureInjected = true
+            throw MijiaFailure.storage
+        }
+        try base.put(name, value)
+    }
+    func marker() throws -> String? { try base.marker() }
+    func mark(_ value: String) throws { try base.mark(value) }
+    func logoutBlock() throws -> String? { try base.logoutBlock() }
+    func setLogoutBlock(_ value: String?) throws { try base.setLogoutBlock(value) }
 }
 #endif

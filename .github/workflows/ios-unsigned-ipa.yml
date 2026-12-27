@@ -167,6 +167,7 @@ jobs:
             udid13="$(xcrun simctl create "M7-1170x2532" "iPhone 14" "$runtime" 2>/dev/null || true)"
           fi
           test -n "$udid13"
+          xcrun simctl list devices -j | python3 -c 'import json,os,sys; devices=json.load(sys.stdin)["devices"]; runtime,device=next((r,d) for r,rows in devices.items() for d in rows if d["udid"]==sys.argv[1]); assert device["deviceTypeIdentifier"]; print("I1_SIM_RUNTIME="+runtime); print("I1_SIM_TYPE="+device["deviceTypeIdentifier"])' "$udid13" >> "$GITHUB_ENV"
           echo "[smoke] device1=$(xcrun simctl list devices | grep "$udid13" | head -1)"
           xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
           xcrun simctl boot "$udid13" || true
@@ -384,7 +385,7 @@ jobs:
           wrong_phone="$(grep '^wrong_code=' "$R" | tail -1 | cut -d= -f2)"
           test -n "$wrong_phone"
           test "$wrong_phone" != "$wrong_pin"
-          echo "[smoke] real PC pins match: valid=$valid_pin rescan=$rescan_pin wrong_phone=$wrong_phone wrong_pc=$wrong_pin"
+          echo "[smoke] synthetic PC pairing codes verified"
           xcrun simctl privacy "$udid13" grant camera "$I1_BUNDLE_ID" || true
           run_smoke "$udid13" "13pro-unsupported" "unsupported" "" "13pro-" "" ""
           U="$smoke_dir/report-13pro-unsupported.txt"
@@ -490,7 +491,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-simulator-smoke-1.0.8
-          path: ${{ runner.temp }}/sim-smoke/*
+          path: |
+            ${{ runner.temp }}/sim-smoke/13pro-01-entry.png
+            ${{ runner.temp }}/sim-smoke/13pro-14-room-list-landscape-bottom.png
+            ${{ runner.temp }}/sim-smoke/13pro-15-all-done.png
           if-no-files-found: ignore
       - name: Upload logs on failure
         if: failure()
@@ -502,8 +506,6 @@ jobs:
             ${{ runner.temp }}/xcodebuild.log
             ${{ runner.temp }}/xcodebuild-sim.log
             ${{ runner.temp }}/phone-entry-check.log
-            ${{ runner.temp }}/sim-smoke/*
-            ${{ runner.temp }}/real-pc/*/harness.log
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
@@ -517,9 +519,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/i1-ui"
+          exec > >(tee "$RUNNER_TEMP/i1-ui/setup.log") 2>&1
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          runtime="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and "iOS" in x["name"]]; r.sort(key=lambda x: tuple(int(p) for p in x["version"].split(".") if p.isdigit()), reverse=True); print(r[0]["identifier"])')"
-          device="$(xcrun simctl create I1-UI iPhone-13-Pro "$runtime" 2>/dev/null || xcrun simctl create I1-UI iPhone-14 "$runtime")"
+          device="$(xcrun simctl create I1-UI "${I1_SIM_TYPE:?}" "${I1_SIM_RUNTIME:?}")"
           trap 'xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
@@ -527,14 +530,18 @@ jobs:
           cd ios/tests/SimulatorUI
           xcodegen generate
           result="$RUNNER_TEMP/i1.xcresult"
-          mkdir -p "$RUNNER_TEMP/i1-ui"
           status=0
           xcodebuild test -project SmartHomePixelI1Tests.xcodeproj -scheme MijiaUITests \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/i1-uitest-dd" -resultBundlePath "$result" \
             2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" || status=$?
           if [ -d "$result" ]; then
-            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/i1-ui/screenshots"
+            xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/i1-ui/test-summary.json"
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/i1-attachments"
+            python3 ios_report.py "$RUNNER_TEMP/i1-attachments" "$RUNNER_TEMP/i1-ui/screenshots" "$status"
+          elif [ "$status" -eq 0 ]; then
+            echo "Missing XCTest result bundle" >&2
+            exit 1
           fi
           exit "$status"
       - name: Upload I1 simulator evidence

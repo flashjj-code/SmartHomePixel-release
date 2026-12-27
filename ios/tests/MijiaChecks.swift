@@ -11,8 +11,11 @@ private func require(_ condition: Bool, _ name: String) throws {
 private final class TestStorage: MijiaStorage {
     var values: [String: String] = [:]
     var installation: String?
+    var backup: String?
     var blockedKey: String?
     var locked = false
+    var failPrimary = false
+    var failBackup = false
 
     func get(_ name: String) throws -> String? {
         if locked { throw MijiaFailure.locked }
@@ -24,7 +27,15 @@ private final class TestStorage: MijiaStorage {
         values[name] = value
     }
     func marker() throws -> String? { installation }
-    func mark(_ value: String) throws { installation = value }
+    func mark(_ value: String) throws {
+        if failPrimary { throw MijiaFailure.storage }
+        installation = value
+    }
+    func logoutBlock() throws -> String? { backup }
+    func setLogoutBlock(_ value: String?) throws {
+        if failBackup { throw MijiaFailure.storage }
+        backup = value
+    }
 }
 
 @MainActor
@@ -41,6 +52,7 @@ private final class FakeCloud: MijiaAPI {
     var polls: [CheckedContinuation<JSON, Error>] = []
     var exchanges = 0
     var renewals = 0
+    var reads = 0
     var nextSession = credentials("100")
 
     func start() async throws -> MijiaTicket { try await withCheckedThrowingContinuation { tickets.append($0) } }
@@ -54,6 +66,7 @@ private final class FakeCloud: MijiaAPI {
         return nextSession
     }
     func read(_ api: ReadAPI, _ payload: JSON, session: MijiaSession) async throws -> Any {
+        reads += 1
         switch api {
         case .homes:
             if failHomes { throw MijiaFailure.disconnected }
@@ -95,13 +108,120 @@ private func until(_ name: String, _ test: () -> Bool) async throws {
     }
 }
 
-@main
-enum Check {
+#if !os(iOS)
+@main enum CheckMain {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--cleanup-only") {
+            try await Check.logoutFaults()
+        } else {
+            try await Check.run()
+        }
+    }
+}
+#endif
+
+enum Check {
+    @MainActor static func run() async throws {
         try await inventory()
         try await login()
         try vault()
+        try await logoutFaults()
         print("PASS I1 Swift fake cloud and storage")
+    }
+
+    private struct LogoutFault {
+        var primary = false
+        var backup = false
+        var deletion = false
+        var description: String
+    }
+
+    @MainActor static func logoutFaults() async throws {
+        let faults = [
+            LogoutFault(primary: true, description: "primary marker only"),
+            LogoutFault(backup: true, description: "backup marker only"),
+            LogoutFault(deletion: true, description: "credential deletion only"),
+            LogoutFault(primary: true, deletion: true, description: "primary and deletion"),
+            LogoutFault(backup: true, deletion: true, description: "backup and deletion"),
+            LogoutFault(primary: true, backup: true, description: "both markers; deletion succeeds"),
+            LogoutFault(primary: true, backup: true, deletion: true, description: "all stores unavailable")
+        ]
+        for fault in faults { try await logoutFault(fault) }
+    }
+
+    @MainActor private static func logoutFault(_ fault: LogoutFault) async throws {
+        let storage = TestStorage()
+        let vault = MijiaVault(storage)
+        // Existing installs have the ready marker and an active slot, with no backup.
+        storage.installation = "ready"
+        try vault.save(credentials("100"))
+        let cloud = FakeCloud()
+        cloud.houseRows = [house(20, "示例家庭")]
+        let ui = MijiaControl(api: cloud, vault: vault)
+        ui.attach()
+        try await until("legacy session can load") { cloud.devices.count == 1 }
+        let oldHome = ui.state.homes[0]
+        cloud.devices[0].waiting.resume(returning: ["device_info": [["did": "fixture-current"]]])
+        try await until("initial list is visible") { ui.state.inventory?.devices.count == 1 }
+        ui.refresh()
+        try await until("old request is pending") { cloud.devices.count == 2 }
+
+        storage.failPrimary = fault.primary
+        storage.failBackup = fault.backup
+        storage.locked = fault.deletion
+        ui.logout()
+        let previousReads = cloud.reads
+        cloud.devices[1].waiting.resume(returning: ["device_info": [["did": "fixture-late"]]])
+        ui.refresh()
+        ui.select(oldHome)
+        ui.scan()
+        ui.foreground(true)
+        ui.network(available: true, changed: true)
+        try await Task.sleep(for: .milliseconds(30))
+        try require(ui.state.page == .cleanup && ui.state.homes.isEmpty && ui.state.selected == nil &&
+            ui.state.inventory == nil && cloud.reads == previousReads && cloud.tickets.isEmpty,
+            "current process suppresses old account and all late requests")
+
+        let totalFailure = fault.primary && fault.backup && fault.deletion
+        if totalFailure {
+            // Nothing was persisted. Once storage is readable again, the old state is indistinguishable
+            // from an install that did not try to sign out.
+            storage.locked = false
+        }
+        let cold = MijiaControl(api: cloud, vault: vault)
+        cold.attach()
+        if totalFailure {
+            try await until("residual risk: old request after total persistence failure") { cloud.devices.count == 3 }
+            cloud.devices[2].waiting.resume(returning: ["device_info": [["did": "fixture-old-account"]]])
+            try await until("residual risk: old account visible after cold start") { cold.state.inventory?.devices.count == 1 }
+        } else {
+            try await Task.sleep(for: .milliseconds(30))
+            try require(cold.state.page == (fault.primary && fault.backup ? .login : .cleanup),
+                "cold start resumes cleanup or sees no active credentials")
+            try require(cloud.reads == previousReads && cold.state.homes.isEmpty && cold.state.inventory == nil,
+                "cold start cannot expose old account")
+        }
+        storage.failPrimary = false
+        storage.failBackup = false
+        storage.locked = false
+        cold.logout()
+        try require(cold.state.page == .login && storage.backup == nil && storage.values["active"] == nil,
+            "retry clears the gate and credentials")
+        cold.scan()
+        try await until("login allowed after cleanup") { cloud.tickets.count == 1 }
+        cloud.tickets[0].resume(returning: ticket("after-cleanup"))
+        try await until("new login code after cleanup") { cold.state.scan == .ready }
+        cold.savePhoto { _, check in try check() }
+        try await until("new login code saved") { cold.state.scan == .saved }
+        cloud.houseRows = []
+        cloud.nextSession = credentials("200")
+        cold.waitForConfirmation { true }
+        try await until("new login polls") { cloud.polls.count == 1 }
+        cloud.polls[0].resume(returning: [:])
+        try await until("new account logged in") { cold.state.page == .home && cold.state.load == .loaded }
+        let session = try vault.load()
+        try require(session?["userId"] == "200", "retry accepts new credentials")
+        print(totalFailure ? "REPRO I1-18 residual risk: \(fault.description)" : "PASS I1-18: \(fault.description)")
     }
 
     @MainActor private static func inventory() async throws {

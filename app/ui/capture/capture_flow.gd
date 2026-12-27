@@ -2,6 +2,7 @@ extends Control
 
 signal return_to_control
 var control_available := false
+var diagnostics_only := false
 
 const State = preload("res://core/state/capture_session_state.gd")
 const Schema = preload("res://core/schema/capture_package_schema.gd")
@@ -22,6 +23,8 @@ var _bonjour: Object
 var _scanner: Object
 var _sync: Node
 var _client = Sync.new()
+var _attempt_client: Node
+var _attempt_callback: Callable
 # 扫码配对单独用一个客户端，保存成功后才换成 _client。
 var _pairing = _client
 # 每次开始扫码、返回、进入清单都换号；旧号的结果丢弃。
@@ -78,7 +81,14 @@ func _ready() -> void:
 	resized.connect(_on_resized)
 	add_child(_client)
 	_sync = _client
-	_client.attempt.connect(_on_attempt.bind(_client))
+	_attempt_client = _client
+	_attempt_callback = _on_attempt.bind(_client)
+	_attempt_client.attempt.connect(_attempt_callback)
+	if diagnostics_only:
+		if Engine.has_singleton("RoomPlanBridge"):
+			_bridge = Engine.get_singleton("RoomPlanBridge")
+		_show_diagnostics()
+		return
 	for id in ["RoomPlanBridge", "KeychainBridge", "BonjourBridge", "QRScannerBridge"]:
 		if not Engine.has_singleton(id):
 			continue
@@ -143,8 +153,8 @@ func _exit_tree() -> void:
 		_bonjour.stop_browse()
 	if _bridge and state.stage in [State.Stage.SCANNING, State.Stage.EXPORTING]:
 		_bridge.pause_and_abort_room()
-	if _client.attempt.is_connected(_on_attempt.bind(_client)):
-		_client.attempt.disconnect(_on_attempt.bind(_client))
+	if is_instance_valid(_attempt_client) and _attempt_client.is_connected("attempt", _attempt_callback):
+		_attempt_client.disconnect("attempt", _attempt_callback)
 
 func _input(event: InputEvent) -> void:
 	if not is_instance_valid(_scroll):
@@ -1055,7 +1065,7 @@ func _finish() -> void:
 		_scan_interrupted(state.room_id, int(result.get("code", 1003)))
 
 func _show_diagnostics() -> void:
-	var data: Dictionary = _bridge.get_diagnostics()
+	var data: Dictionary = _bridge.get_diagnostics() if _bridge else {}
 	var names := {"ios": "iOS", "model": "机型", "state": "最近会话", "started": "开始时间", "seconds": "持续秒数",
 		"frames": "相机帧", "updates": "房间更新回调", "instructions": "提示回调", "walls": "墙", "openings": "门窗",
 		"tracking": "跟踪状态", "interruptions": "相机中断次数（画面停顿）", "source": "结束数据来源", "last_error": "最近错误"}
@@ -1069,7 +1079,10 @@ func _show_diagnostics() -> void:
 	_layout("拍摄诊断", "出问题时请把这一页截图发给我们（不含个人信息和地址）。\n\n" + "\n".join(lines))
 	_page = "diagnostics"
 	_scroll_top()
-	_button("返回", _render, true)
+	if diagnostics_only:
+		_button("返回", func(): return_to_control.emit(), true)
+	else:
+		_button("返回", _render, true)
 
 func _room_exported(id: String, json_path: String, video_path: String) -> void:
 	if state.stage != State.Stage.EXPORTING or id != state.room_id:

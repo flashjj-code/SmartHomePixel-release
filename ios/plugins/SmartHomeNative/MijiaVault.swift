@@ -5,6 +5,8 @@ protocol MijiaStorage: AnyObject {
     func put(_ name: String, _ value: String?) throws
     func marker() throws -> String?
     func mark(_ value: String) throws
+    func logoutBlock() throws -> String?
+    func setLogoutBlock(_ value: String?) throws
 }
 
 final class MijiaVault {
@@ -20,6 +22,16 @@ final class MijiaVault {
     private func mark(_ state: String) throws {
         try store.mark(state)
         guard try store.marker() == state else { throw MijiaFailure.storage }
+    }
+
+    private func verifyLogoutBlock(_ value: String?) throws {
+        try store.setLogoutBlock(value)
+        guard try store.logoutBlock() == value else { throw MijiaFailure.storage }
+    }
+
+    private func resumeCleanup() throws {
+        do { try logout() }
+        catch { throw MijiaFailure.cleanup }
     }
 
     private func clear(_ names: [String]) throws {
@@ -43,11 +55,17 @@ final class MijiaVault {
     }
 
     func load() throws -> MijiaSession? {
-        switch try store.marker() {
-        case "ready": break
-        case "clearing": throw MijiaFailure.cleanup
-        default:
-            try logout()
+        let primary = Result { try store.marker() }
+        let redundant = Result { try store.logoutBlock() }
+        let blocked = (try? primary.get()) == "clearing" || (try? redundant.get()) != nil
+        if blocked {
+            try resumeCleanup()
+            return nil
+        }
+        // Do not open the active slot unless both stores can be checked.
+        _ = try redundant.get()
+        if try primary.get() != "ready" {
+            try resumeCleanup()
             return nil
         }
         guard let slot = try store.get("active") else { return nil }
@@ -58,7 +76,7 @@ final class MijiaVault {
     }
 
     func save(_ data: MijiaSession) throws {
-        guard try store.marker() == "ready" else { throw MijiaFailure.cleanup }
+        guard try store.marker() == "ready", try store.logoutBlock() == nil else { throw MijiaFailure.cleanup }
         let old = try store.get("active")
         guard old == nil || old == "a" || old == "b" else { throw MijiaFailure.storage }
         let next = old == "a" ? "b" : "a"
@@ -72,9 +90,12 @@ final class MijiaVault {
     func logout() throws {
         var markerFailure: Error?
         do { try mark("clearing") } catch { markerFailure = error }
+        do { try verifyLogoutBlock("clearing") }
+        catch { if markerFailure == nil { markerFailure = error } }
         try clear(["active"] + keys("a") + keys("b"))
         if let markerFailure { throw markerFailure }
         try mark("ready")
+        try verifyLogoutBlock(nil)
     }
 
     // Only the ID is retained, in the same non-synchronizing Keychain service.

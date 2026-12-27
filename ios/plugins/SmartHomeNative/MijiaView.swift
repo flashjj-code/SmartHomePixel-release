@@ -8,6 +8,7 @@ final class MijiaScreen: ObservableObject {
     @Published var qr: UIImage?
     let control: MijiaControl
     var capture: () -> Void = {}
+    var diagnostics: () -> Void = {}
     var save: () -> Void = {}
     var scanWithMijia: () -> Void = {}
     var openMijia: () -> Void = {}
@@ -59,9 +60,13 @@ struct MijiaView: View {
     @State private var room: String?
     @State private var scrollRequest = UUID()
     @State private var blockUntil = ContinuousClock.now
+    @State private var cleanupDismissed = false
+    @State private var retryingCleanup = false
 
-    private enum Panel { case houses, menu, save, logout, diagnostic }
+    private enum Panel { case houses, menu, save, logout }
     private var state: MijiaControl.State { screen.state }
+    private var showCleanup: Bool { state.page == .cleanup && !cleanupDismissed }
+    private var noHomes: Bool { state.page == .home && state.homesResolved && state.homes.isEmpty }
 
     var body: some View {
         GeometryReader { canvas in
@@ -70,15 +75,24 @@ struct MijiaView: View {
                 Wood.background.ignoresSafeArea()
                 page(wide: wide)
                     .saturation(overlay == .houses ? 0.1 : 1)
-                    .allowsHitTesting(overlay == nil && state.page != .cleanup)
-                    .accessibilityHidden(overlay != nil || state.page == .cleanup)
+                    .allowsHitTesting(overlay == nil && !showCleanup)
+                    .accessibilityHidden(overlay != nil || showCleanup)
                 if let overlay {
                     panel(overlay, wide: wide, canvas: canvas)
-                } else if state.page == .cleanup {
-                    Wood.veil.ignoresSafeArea()
+                } else if showCleanup {
+                    Button {
+                        cleanupDismissed = true
+                    } label: {
+                        Wood.dialogVeil.ignoresSafeArea().contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(MijiaCopy.close)
+                        .keyboardShortcut(.cancelAction).disabled(retryingCleanup)
                     dialog(MijiaCopy.logoutFailed, detail: MijiaCopy.logoutHint,
                         secondary: MijiaCopy.diagnostics, primary: MijiaCopy.retry,
-                        onSecondary: { show(.diagnostic) }, onPrimary: { screen.control.logout() })
+                        onSecondary: screen.diagnostics, onPrimary: retryCleanup)
+                        .disabled(retryingCleanup)
+                        .accessibilityAction(.escape) {
+                            if !retryingCleanup { cleanupDismissed = true }
+                        }
                 }
                 if state.cleanupPhoto && overlay == nil {
                     Button(MijiaCopy.cleanupPhoto) { screen.control.dismissPhotoReminder() }
@@ -101,7 +115,17 @@ struct MijiaView: View {
         .onChange(of: state.load) { value in
             if value == .loaded { blockUntil = .now + .milliseconds(400) }
         }
-        .onChange(of: state.page) { _ in overlay = nil }
+        .onChange(of: state.page) { _ in
+            overlay = nil
+            cleanupDismissed = false
+        }
+        .task(id: state.cleanupPhoto) {
+            guard state.cleanupPhoto else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(3500))
+                screen.control.dismissPhotoReminder()
+            } catch { return }
+        }
     }
 
     @ViewBuilder private func page(wide: Bool) -> some View {
@@ -138,23 +162,28 @@ struct MijiaView: View {
             }.padding(.horizontal, 12).padding(.vertical, 8)
             ScrollView {
                 if wide {
-                    HStack(spacing: 24) { loginCode; scanActions }.frame(maxWidth: .infinity)
+                    HStack(alignment: .top, spacing: 40) {
+                        loginCode
+                        scanActions.frame(maxWidth: 320)
+                    }.frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 30)
                 } else {
-                    VStack(spacing: 14) { loginCode; scanActions }
+                    VStack(spacing: 20) { loginCode; scanActions }
                         .frame(maxWidth: .infinity).padding(.horizontal, 28).padding(.top, 44)
                 }
             }
         }
     }
 
-    @ViewBuilder private var loginCode: some View {
-        if state.qr != nil, let qr = screen.qr, state.scan != .failed, state.scan != .denied {
-            Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
-                .frame(width: 184, height: 184).padding(12)
-                .background(Wood.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Wood.outline, lineWidth: 2))
-                .accessibilityHidden(true)
+    private var loginCode: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6).fill(Wood.onAccent)
+            if state.qr != nil, let qr = screen.qr, state.scan != .failed {
+                Image(uiImage: qr).interpolation(.none).resizable().scaledToFit().padding(12)
+            }
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(Wood.outline, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
         }
+        .frame(width: 208, height: 208).accessibilityHidden(true)
     }
 
     @ViewBuilder private var scanActions: some View {
@@ -162,21 +191,28 @@ struct MijiaView: View {
             switch state.scan {
             case .fetching, .saving: loading(MijiaCopy.loading)
             case .ready:
-                Button(MijiaCopy.savePhoto) { show(.save) }.buttonStyle(WoodButton(primary: true))
+                Color.clear.frame(height: 46).accessibilityHidden(true)
+                Button(MijiaCopy.savePhoto) { show(.save) }.buttonStyle(WoodButton(primary: true, stretched: true))
             case .saved, .waiting:
-                Text(MijiaCopy.scanHelp).multilineTextAlignment(.center)
-                if state.scan == .waiting {
-                    loading(MijiaCopy.waiting)
-                } else {
-                    Button(MijiaCopy.openMijia, action: screen.scanWithMijia).buttonStyle(WoodButton(primary: true))
+                Group {
+                    if state.scan == .waiting {
+                        loading(MijiaCopy.waiting)
+                    } else {
+                        Text(MijiaCopy.scanHelp).multilineTextAlignment(.center)
+                    }
+                }.frame(minHeight: 46)
+                Button(MijiaCopy.openMijia) {
+                    if state.scan == .waiting { screen.openMijia() }
+                    else { screen.scanWithMijia() }
                 }
-                Button(MijiaCopy.renewCode) { screen.control.scan() }.buttonStyle(WoodButton())
+                .buttonStyle(WoodButton(primary: true, stretched: true))
+                Button(MijiaCopy.renewCode) { screen.control.scan() }.buttonStyle(WoodButton(stretched: true))
             case .denied:
-                Text(MijiaCopy.allowPhoto)
-                Button(MijiaCopy.settings, action: screen.settings).buttonStyle(WoodButton(primary: true))
+                Text(MijiaCopy.allowPhoto).frame(minHeight: 46)
+                Button(MijiaCopy.settings, action: screen.settings).buttonStyle(WoodButton(primary: true, stretched: true))
             case .failed:
-                Text(MijiaCopy.codeFailed)
-                Button(MijiaCopy.renewCode) { screen.control.scan() }.buttonStyle(WoodButton(primary: true))
+                Text(MijiaCopy.codeFailed).frame(minHeight: 46)
+                Button(MijiaCopy.renewCode) { screen.control.scan() }.buttonStyle(WoodButton(primary: true, stretched: true))
             }
         }
         .font(.system(size: 14))
@@ -186,7 +222,7 @@ struct MijiaView: View {
     private func home(wide: Bool) -> some View {
         let landscapeList = wide && state.page == .home &&
             !(state.inventory == nil && state.load == .loading) &&
-            !(state.load == .loaded && state.homes.isEmpty)
+            !noHomes
         return ZStack(alignment: .top) {
             if landscapeList {
                 HStack(alignment: .top, spacing: 12) {
@@ -210,13 +246,13 @@ struct MijiaView: View {
                     Spacer()
                     Button(MijiaCopy.login) { screen.control.scan() }.buttonStyle(WoodButton(primary: true))
                 }.padding(12).background(Wood.card, in: RoundedRectangle(cornerRadius: 6)).padding(12)
+            } else if noHomes {
+                Button(MijiaCopy.openMijia, action: screen.openMijia)
+                    .buttonStyle(WoodButton(primary: true, stretched: true))
+                    .frame(maxWidth: 526).padding(.horizontal, 28).padding(.top, 150)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else if state.inventory == nil && state.load == .loading {
                 loading(MijiaCopy.loading).frame(maxHeight: .infinity)
-            } else if state.load == .loaded && state.homes.isEmpty {
-                VStack(spacing: 12) {
-                    Text(MijiaCopy.emptyHome).accessibilityAddTraits(.isHeader)
-                    Button(MijiaCopy.openMijia, action: screen.openMijia).buttonStyle(WoodButton(primary: true))
-                }.frame(maxHeight: .infinity)
             } else {
                 if !groups.isEmpty { tabs(wide: false) }
                 deviceList.padding(.horizontal, 12)
@@ -227,7 +263,7 @@ struct MijiaView: View {
         HStack(spacing: 8) {
             houseTitle(wide: wide)
             Spacer(minLength: 0)
-            if state.load == .loading && state.inventory != nil {
+            if state.load == .loading && (state.inventory != nil || noHomes) {
                 ProgressView().tint(Wood.accent).frame(width: 44, height: 44)
                     .accessibilityLabel(MijiaCopy.refreshing)
             }
@@ -255,6 +291,9 @@ struct MijiaView: View {
                 Text(selected.name).font(.system(size: 21, weight: .bold)).lineLimit(1)
                     .frame(minHeight: 44).accessibilityAddTraits(.isHeader)
             }
+        } else if noHomes {
+            Text(MijiaCopy.emptyHome).font(.system(size: 21, weight: .bold))
+                .frame(minHeight: 44).accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -395,8 +434,15 @@ struct MijiaView: View {
         case .menu:
             VStack(spacing: 0) {
                 menuButton(MijiaCopy.capture) { overlay = nil; screen.capture() }
-                menuButton(MijiaCopy.refresh) { overlay = nil; screen.control.refresh() }
-                menuButton(MijiaCopy.logout) { overlay = .logout }
+                menuButton(MijiaCopy.refresh) {
+                    overlay = nil
+                    if state.page == .cleanup { cleanupDismissed = false }
+                    else { screen.control.refresh() }
+                }
+                menuButton(MijiaCopy.logout) {
+                    if state.page == .cleanup { overlay = nil; cleanupDismissed = false }
+                    else { overlay = .logout }
+                }
             }.padding(6).frame(width: 196).modifier(WoodPanel())
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, 12).padding(.top, 60)
@@ -406,9 +452,16 @@ struct MijiaView: View {
         case .logout:
             dialog(MijiaCopy.confirmLogout, secondary: MijiaCopy.cancel, primary: MijiaCopy.exit,
                 onSecondary: { overlay = nil }, onPrimary: { overlay = nil; screen.control.logout() })
-        case .diagnostic:
-            dialog(MijiaCopy.diagnostics, detail: state.diagnostic?.rawValue,
-                primary: MijiaCopy.close, onPrimary: { overlay = nil })
+        }
+    }
+
+    private func retryCleanup() {
+        guard !retryingCleanup else { return }
+        retryingCleanup = true
+        Task { @MainActor in
+            await Task.yield()
+            screen.control.logout()
+            retryingCleanup = false
         }
     }
 

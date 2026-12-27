@@ -324,6 +324,7 @@ protected:
 		ClassDB::bind_method(D_METHOD("show_control"), &MijiaControlBridge::show_control);
 		ClassDB::bind_method(D_METHOD("hide_control"), &MijiaControlBridge::hide_control);
 		ClassDB::bind_method(D_METHOD("take_capture_request"), &MijiaControlBridge::take_capture_request);
+		ClassDB::bind_method(D_METHOD("take_diagnostics_request"), &MijiaControlBridge::take_diagnostics_request);
 	}
 
 public:
@@ -351,6 +352,12 @@ public:
 	bool take_capture_request() {
 		__block bool requested = false;
 		on_main(^{ requested = [this->bridge takeCaptureRequest]; });
+		return requested;
+	}
+
+	bool take_diagnostics_request() {
+		__block bool requested = false;
+		on_main(^{ requested = [this->bridge takeDiagnosticsRequest]; });
 		return requested;
 	}
 };

@@ -5,9 +5,12 @@ import Security
 
 #if os(iOS)
 final class MijiaLocalStorage: MijiaStorage {
-    private func query(_ name: String) -> [String: Any] {
+    private static let credentialsService = "smarthomepixel.mijia"
+    private static let recoveryService = "smarthomepixel.mijia.logout"
+
+    private func query(_ name: String, service: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "smarthomepixel.mijia",
+         kSecAttrService as String: service,
          kSecAttrAccount as String: name, kSecAttrSynchronizable as String: false]
     }
 
@@ -21,7 +24,11 @@ final class MijiaLocalStorage: MijiaStorage {
     }
 
     func get(_ name: String) throws -> String? {
-        var q = query(name)
+        try read(query(name, service: Self.credentialsService))
+    }
+
+    private func read(_ query: [String: Any]) throws -> String? {
+        var q = query
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &item)
@@ -32,14 +39,28 @@ final class MijiaLocalStorage: MijiaStorage {
     }
 
     func put(_ name: String, _ value: String?) throws {
-        var q = query(name)
+        try write(query(name, service: Self.credentialsService), value,
+            accessibility: kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+    }
+
+    func logoutBlock() throws -> String? {
+        try read(query("status", service: Self.recoveryService))
+    }
+
+    func setLogoutBlock(_ value: String?) throws {
+        try write(query("status", service: Self.recoveryService), value,
+            accessibility: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+    }
+
+    private func write(_ query: [String: Any], _ value: String?, accessibility: CFString) throws {
+        var q = query
         guard let value else {
             let status = SecItemDelete(q as CFDictionary)
             if status != errSecItemNotFound { try check(status) }
             return
         }
         let attrs: [String: Any] = [kSecValueData as String: Data(value.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+            kSecAttrAccessible as String: accessibility]
         let status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
         if status == errSecItemNotFound {
             q.merge(attrs) { _, new in new }
