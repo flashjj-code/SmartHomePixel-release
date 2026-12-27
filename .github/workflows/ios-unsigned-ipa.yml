@@ -546,7 +546,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/i1-ui"
           exec > >(tee "$RUNNER_TEMP/i1-ui/setup.log") 2>&1
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          args=()
+          result="$RUNNER_TEMP/i1.xcresult"
+          # Older Bash treats an empty array as unset under nounset.
+          args=(-resultBundlePath "$result")
           if [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
             args+=(-only-testing:MijiaUITests/MijiaUITests/testEntryDiagnostic -only-testing:MijiaUITests/MijiaUITests/testNativeStorageDiagnostic)
           fi
@@ -600,11 +602,10 @@ jobs:
           fi
           cd ios/tests/SimulatorUI
           xcodegen generate
-          result="$RUNNER_TEMP/i1.xcresult"
           status=0
           xcodebuild test -project SmartHomePixelI1Tests.xcodeproj -scheme MijiaUITests \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/i1-uitest-dd" -resultBundlePath "$result" \
+            -derivedDataPath "$RUNNER_TEMP/i1-uitest-dd" \
             "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" || status=$?
           if [ -d "$result" ]; then
             xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/i1-ui/test-summary.json"
