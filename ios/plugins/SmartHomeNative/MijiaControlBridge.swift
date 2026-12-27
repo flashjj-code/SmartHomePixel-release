@@ -1,0 +1,203 @@
+#if os(iOS)
+import CoreImage
+import Network
+import Photos
+import SwiftUI
+import UIKit
+
+@available(iOS 16.0, *)
+@MainActor
+@objc(SHMijiaControlBridge)
+public final class MijiaControlBridge: NSObject {
+    private let screen: MijiaScreen
+    private let monitor = NWPathMonitor()
+    private var path: NWPath?
+    private var controller: UIHostingController<MijiaView>?
+    private let privacyCover = UIView()
+    private var captureRequested = false
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var observers: [NSObjectProtocol] = []
+    private var stateObserver: ((MijiaControl.State) -> Void)?
+    private let fixture: Bool
+
+    public override init() {
+        #if targetEnvironment(simulator)
+        fixture = ProcessInfo.processInfo.environment["SMARTHOME_I1_FIXTURE"] == "1"
+        let control = MijiaControl(api: MijiaSimulator(enabled: fixture), vault: MijiaVault(MijiaLocalStorage()))
+        #else
+        fixture = false
+        let control = MijiaControl(api: MijiaCloud(), vault: MijiaVault(MijiaLocalStorage()))
+        #endif
+        screen = MijiaScreen(control)
+        super.init()
+        screen.capture = { [weak self] in self?.captureRequested = true }
+        screen.save = { [weak self] in
+            self?.screen.control.savePhoto { [weak self] url, check in
+                guard let self else { throw CancellationError() }
+                try await self.writePhoto(url, check: check)
+            }
+        }
+        screen.openMijia = { [weak self] in Task { _ = await self?.openMijia() } }
+        screen.scanWithMijia = { [weak self] in
+            self?.screen.control.waitForConfirmation { [weak self] in await self?.openMijia() ?? false }
+        }
+        screen.settings = { [weak self] in
+            guard self?.fixture == false, let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url)
+        }
+        stateObserver = control.changed
+        control.changed = { [weak self] state in
+            guard let self else { return }
+            self.screen.qr = state.qr.flatMap { self.makeImage($0) }
+            self.stateObserver?(state)
+            if state.page != .scan || state.scan != .waiting { self.endBackgroundTask() }
+        }
+        observe(UIApplication.willResignActiveNotification) { $0.hideForBackground() }
+        observe(UIApplication.didBecomeActiveNotification) { $0.becomeActive() }
+        observe(UIApplication.protectedDataDidBecomeAvailableNotification) { $0.screen.control.restore() }
+        observe(UIScreen.capturedDidChangeNotification) { $0.updateCover() }
+        monitor.pathUpdateHandler = { [weak self] newPath in
+            Task { @MainActor in self?.pathChanged(newPath) }
+        }
+        monitor.start(queue: DispatchQueue(label: "SmartHomeNative.MijiaPath"))
+    }
+
+    @objc public func showControl() -> Bool {
+        guard controller == nil else { return true }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        guard let window = windows.first(where: \.isKeyWindow) ?? windows.first(where: { !$0.isHidden }),
+              let root = window.rootViewController, let view = root.view else { return false }
+        let host = UIHostingController(rootView: MijiaView(screen: screen))
+        root.addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.accessibilityViewIsModal = true
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: root)
+        privacyCover.backgroundColor = UIColor(red: 250/255, green: 239/255, blue: 223/255, alpha: 1)
+        privacyCover.frame = host.view.bounds
+        privacyCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.view.addSubview(privacyCover)
+        controller = host
+        updateCover()
+        screen.control.foreground(UIApplication.shared.applicationState == .active)
+        screen.control.attach()
+        return true
+    }
+
+    @objc public func hideControl() {
+        screen.control.detach()
+        endBackgroundTask()
+        guard let controller else { return }
+        controller.willMove(toParent: nil)
+        privacyCover.removeFromSuperview()
+        controller.view.removeFromSuperview()
+        controller.removeFromParent()
+        self.controller = nil
+    }
+
+    @objc public func takeCaptureRequest() -> Bool {
+        let requested = captureRequested
+        captureRequested = false
+        return requested
+    }
+
+    @objc public func shutdown() {
+        hideControl()
+        monitor.cancel()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
+    }
+
+    private func observe(_ name: Notification.Name, _ action: @escaping (MijiaControlBridge) -> Void) {
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { if let self { action(self) } }
+        })
+    }
+
+    private func hideForBackground() {
+        guard controller != nil else { return }
+        privacyCover.isHidden = false
+        screen.control.foreground(false)
+        if screen.state.page == .scan && screen.state.scan == .waiting && backgroundTask == .invalid {
+            backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in
+                Task { @MainActor in
+                    self?.screen.control.expireWait()
+                    self?.endBackgroundTask()
+                }
+            }
+        }
+    }
+
+    private func becomeActive() {
+        endBackgroundTask()
+        updateCover()
+        screen.control.foreground(true)
+        if PHPhotoLibrary.authorizationStatus(for: .addOnly) == .authorized {
+            screen.control.photoPermissionChanged()
+        }
+    }
+
+    private func updateCover() {
+        let hidden = UIApplication.shared.applicationState == .active && !UIScreen.main.isCaptured
+        privacyCover.isHidden = hidden
+        controller?.view.accessibilityElementsHidden = !hidden
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        let current = backgroundTask
+        backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(current)
+    }
+
+    private func pathChanged(_ newPath: NWPath) {
+        let old = path
+        path = newPath
+        let changed = old.map {
+            $0.status != newPath.status ||
+                $0.usesInterfaceType(.wifi) != newPath.usesInterfaceType(.wifi) ||
+                $0.usesInterfaceType(.cellular) != newPath.usesInterfaceType(.cellular)
+        } ?? (newPath.status != .satisfied)
+        screen.control.network(available: fixture || newPath.status == .satisfied, changed: changed && !fixture)
+    }
+
+    private func openMijia() async -> Bool {
+        #if targetEnvironment(simulator)
+        return fixture
+        #else
+        guard let url = URL(string: "mihome://") else { return false }
+        return await UIApplication.shared.open(url)
+        #endif
+    }
+
+    private func makeImage(_ url: URL) -> UIImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(url.absoluteString.utf8), forKey: "inputMessage")
+        guard let output = filter.outputImage else { return nil }
+        let background = CIImage(color: .white).cropped(to: output.extent.insetBy(dx: -4, dy: -4))
+        let image = output.composited(over: background).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cg = CIContext().createCGImage(image, from: image.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    private func writePhoto(_ url: URL, check: @escaping () throws -> Void) async throws {
+        #if targetEnvironment(simulator)
+        guard fixture else { throw MijiaFailure.denied }
+        try check()
+        #else
+        guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+            throw MijiaFailure.denied
+        }
+        try check()
+        guard let data = makeImage(url)?.pngData() else { throw MijiaFailure.photo }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }
+        } catch { throw MijiaFailure.photo }
+        #endif
+    }
+}
+#endif

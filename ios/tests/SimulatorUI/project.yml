@@ -1,0 +1,22 @@
+name: SmartHomePixelI1Tests
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MijiaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - MijiaUITests.swift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.uitests
+      GENERATE_INFOPLIST_FILE: YES
+      SWIFT_VERSION: "5.0"
+schemes:
+  MijiaUITests:
+    build:
+      targets:
+        MijiaUITests: [test]
+    test:
+      targets:
+        - MijiaUITests
