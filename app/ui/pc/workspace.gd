@@ -7,6 +7,8 @@ class WindowsFiles:
 
 const Geo = preload("map_geometry.gd")
 const Furniture = preload("furniture_geometry.gd")
+const ScanFurniture = preload("scan_furniture.gd")
+const RoomJoin = preload("room_join.gd")
 const keys = {"room":"room_id","device":"device_key","opening":"opening_id","fixture":"fixture_id","furniture":"furn_id","wall":"wall_id"}
 var root: String
 var directory: String
@@ -123,6 +125,8 @@ func patch(kind,id,value):
 	return {"entity_type":kind,"entity_id":id,"before":null if old.is_empty() else old.duplicate(true),"after":value}
 
 func edit(kind,id,value):
+	if kind=="furniture" and value is Dictionary:
+		value = ScanFurniture.manual_edit(find(kind,id),value)
 	var changes = [patch(kind,id,value)]
 	if kind=="opening":
 		var mate: Dictionary = Geo.door_pairs(items("opening"),Geo.walls_for(home.floors[0])).get(id,{})
@@ -187,11 +191,34 @@ func migrate_furniture() -> bool:
 	var changes := []
 	var walls := Geo.walls_for(home.floors[0])
 	for item in items("furniture"):
+		if item.has("scan_measurement"):
+			var mapped := ScanFurniture.mapped(item)
+			if mapped!=item: changes.append(patch("furniture",item.furn_id,mapped))
+			continue
 		if item.has("size_cm") and Furniture.TYPES.has(item.get("type")): continue
 		var spec := Furniture.typed(item)
 		var fitted := Furniture.place(spec,Geo.position(spec),find("room",item.room_id),walls,false)
 		if not fitted.is_empty(): changes.append(patch("furniture",item.furn_id,fitted))
 	return commit(changes) if not changes.is_empty() else false
+
+func repair_room_joins() -> String:
+	if blocked() or home.undo_stack.get(RoomJoin.CHECKED,false): return ""
+	var repair := RoomJoin.plan(home.floors[0])
+	var changes := []
+	for kind in ["room","wall","opening","furniture","device","fixture"]:
+		for item in items(kind):
+			var shift: Vector2 = repair.shifts.get(item.get("room_id",""),Vector2.ZERO)
+			if shift==Vector2.ZERO or item.get("pending",false): continue
+			var moved := RoomJoin.translate(kind,item,shift)
+			if moved!=item: changes.append(patch(kind,item[keys[kind]],moved))
+	home.undo_stack[RoomJoin.CHECKED] = true
+	var saved: bool = save() if changes.is_empty() else commit(changes)
+	if not saved and not failed:
+		home.undo_stack.erase(RoomJoin.CHECKED)
+		return "房间未贴合"
+	if saved:
+		before_edit.undo_stack[RoomJoin.CHECKED] = true
+	return repair.notice
 
 func resize_furniture(id: String, field: String, requested: int) -> bool:
 	var item: Dictionary = find("furniture",id)

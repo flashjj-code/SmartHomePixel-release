@@ -3,6 +3,7 @@ extends RefCounted
 const SNAP_CM := 15.0
 const PAIR_CM := 30.0
 const BACK_CM := 120.0
+const BACK_NEIGHBOR_CM := 60.0
 const LOW_CM := 24.0
 const EDGE_CM := 8.0
 const THICKNESS_CM := 10.0
@@ -125,16 +126,53 @@ static func visible_openings(openings: Array, rooms: Array, selected := "", wall
 	return visible
 
 static func wall_height(wall: Dictionary, rooms: Array) -> float:
-	if wall.get("interior",false): return LOW_CM
-	var middle: Vector2 = (wall.a+wall.b)*0.5
-	var back: bool = wall.out.x+wall.out.y < 0
+	var neighbors := []
 	for room in rooms:
 		if room.room_id==wall.room_id or room.get("placeholder",false): continue
-		var poly := PackedVector2Array(room.polygon_cm.map(xy))
-		var probe := 60.0 if back else 10.0
-		if Geometry2D.is_point_in_polygon(middle+wall.out*probe,poly) or Geometry2D.is_point_in_polygon(middle+wall.out*5.0,poly):
-			return LOW_CM
-	return BACK_CM if back else EDGE_CM
+		neighbors.append_array(polygon_edges(room.polygon_cm,room.room_id))
+	var middle: float = wall.a.distance_to(wall.b)*0.5
+	for section in wall_sections(wall,neighbors):
+		if middle<=section.span.y: return section.height
+	return exterior_height(wall)
+
+static func exterior_height(wall: Dictionary) -> float:
+	return BACK_CM if wall.out.x+wall.out.y<0 else EDGE_CM
+
+static func shared_wall_span(wall: Dictionary, other: Dictionary, reach := THICKNESS_CM) -> Vector2:
+	if wall.room_id==other.room_id or not opposite_wall(wall,other,reach): return Vector2.ZERO
+	for endpoint in [other.a,other.b]:
+		var gap: float = (endpoint-wall.a).dot(wall.out)
+		if gap>reach+0.001 or gap< -THICKNESS_CM-0.001: return Vector2.ZERO
+	var length: float = wall.a.distance_to(wall.b)
+	var a: float = (other.a-wall.a).dot(wall.axis)
+	var b: float = (other.b-wall.a).dot(wall.axis)
+	return Vector2(clampf(minf(a,b),0,length),clampf(maxf(a,b),0,length))
+
+static func wall_sections(wall: Dictionary, neighbors: Array) -> Array:
+	var length: float = wall.a.distance_to(wall.b)
+	if wall.get("interior",false): return [{"span":Vector2(0,length),"height":LOW_CM}]
+	var exterior := exterior_height(wall)
+	var reach := BACK_NEIGHBOR_CM if exterior==BACK_CM else THICKNESS_CM
+	var shared := []
+	for other in neighbors:
+		var span := shared_wall_span(wall,other,reach)
+		if span.y-span.x<=0.001: continue
+		if span.x<=THICKNESS_CM+0.001: span.x = 0
+		if length-span.y<=THICKNESS_CM+0.001: span.y = length
+		shared.append(span)
+	shared.sort_custom(func(a,b): return a.x<b.x)
+	var sections := []
+	var cursor := 0.0
+	for span in shared:
+		if not sections.is_empty() and span.x<=cursor+THICKNESS_CM+0.001:
+			sections.back().span.y = maxf(cursor,span.y)
+		else:
+			if span.x>cursor+0.001:
+				sections.append({"span":Vector2(cursor,span.x),"height":exterior})
+			sections.append({"span":span,"height":LOW_CM})
+		cursor = maxf(cursor,span.y)
+	if cursor<length-0.001: sections.append({"span":Vector2(cursor,length),"height":exterior})
+	return sections
 
 
 static func clip_segment(a: Vector2, b: Vector2, polygon: Array) -> Array:

@@ -18,11 +18,14 @@ var videos = {}
 var accepted_scans := {}
 const Geo = preload("map_geometry.gd")
 const Furniture = preload("furniture_geometry.gd")
+const ScanWindows = preload("scan_windows.gd")
+const ScanFurniture = preload("scan_furniture.gd")
+const WINDOWS_CHECKED := "legacy_windows_checked"
 
 const JOIN_CM = 15.0
 const MIN_SIDE_CM = 60
 const DOOR_CM = 90.0
-const SHAPE = ["polygon_cm","walls","doors","furniture"]
+const SHAPE = ["polygon_cm","walls","doors","windows","furniture"]
 
 func _init(workspace):
 	ws = workspace
@@ -67,9 +70,19 @@ func convert_m5(folder):
 		if not door is Dictionary or not valid_point(door.get("a")) or not valid_point(door.get("b")): return {}
 		doors.append([(door.a[0]+door.b[0])/2.0,(door.a[1]+door.b[1])/2.0])
 		widths.append(maxi(1,roundi(gap(door.a,door.b))))
+	var windows := []
+	var floor_y = ScanWindows.floor_level(raw.walls)
+	var detected = raw.get("windows",[])
+	if detected is Array:
+		for window in detected:
+			if not window is Dictionary or not valid_point(window.get("a")) or not valid_point(window.get("b")): continue
+			var width := roundi(gap(window.a,window.b))
+			if width<=0: continue
+			windows.append(ScanWindows.measurements(window,floor_y).merged(
+				{"a":window.a,"b":window.b,"width_cm":width}))
 	var shape = {"polygon_cm":closed_outline(preview.walls.duplicate()),"doors":doors}
 	if shape.polygon_cm.is_empty() or Geometry2D.triangulate_polygon(CoordTransform.polygon_cm_to_world(shape.polygon_cm)).is_empty():
-		shape = complete_outline(preview.walls,doors)
+		shape = complete_outline(preview.walls,doors,windows)
 		if not shape: return pack
 	else:
 		shape.scanned = shape.polygon_cm.duplicate(true)
@@ -81,9 +94,28 @@ func convert_m5(folder):
 		return {"position_cm":[roundi(shape.doors[i][0]),roundi(shape.doors[i][1])],
 			"width_cm":widths[i],"passage":i>=raw.get("doors",[]).size()})
 	done.video = folder.path_join("room.mp4")
+	done.windows = windows
+	done.furniture = scan_objects(raw.get("furniture",[]))
+	if done.get("autoclosed",false):
+		turn_objects(done.furniture,shape.angle)
+		done.erase("angle")
 	if done.has("scanned"): straighten(done,-heading(edges(done.polygon_cm)))
 	if valid_room(done): pack.rooms = [done]
 	return pack
+
+func scan_objects(objects) -> Array:
+	var rows := []
+	if not objects is Array: return rows
+	for item in objects:
+		if not item is Dictionary or not valid_point(item.get("position_cm")): continue
+		if not ScanFurniture.measured(item): continue
+		var scan: Dictionary = item.duplicate(true)
+		if not ScanFurniture.number(scan.get("rotation_deg")): scan.rotation_deg = 0
+		if scan.get("confidence") not in ["low","medium","high"]: scan.confidence = "unknown"
+		if not ScanFurniture.number(scan.get("center_height_cm")): scan.erase("center_height_cm")
+		scan.uncertain = scan.get("uncertain",false)==true or scan.confidence in ["low","unknown"]
+		rows.append(ScanFurniture.mapped(scan))
+	return rows
 
 func closed_outline(walls):
 	if walls.size()<3 or walls.size()>512: return []
@@ -126,7 +158,17 @@ func turn(raw,angle):
 		return [int(p.x),int(p.y)]
 	raw.polygon_cm = raw.polygon_cm.map(func(p): return spin.call(p[0],p[1]))
 	if raw.has("walls"): raw.walls = raw.walls.map(func(w): return spin.call(w[0],w[1])+spin.call(w[2],w[3]))
-	for item in raw.get("doors",[])+raw.get("furniture",[]): item.position_cm = spin.call(item.position_cm[0],item.position_cm[1])
+	for item in raw.get("doors",[]): item.position_cm = spin.call(item.position_cm[0],item.position_cm[1])
+	turn_objects(raw.get("furniture",[]),angle)
+	for window in raw.get("windows",[]):
+		window.a = spin.call(window.a[0],window.a[1])
+		window.b = spin.call(window.b[0],window.b[1])
+
+func turn_objects(items: Array, angle: float) -> void:
+	for item in items:
+		item.position_cm = Geo.cm(Geo.xy(item.position_cm).rotated(angle).round())
+		if item.has("raw_category") and ScanFurniture.number(item.get("rotation_deg")):
+			item.rotation_deg = fposmod(item.rotation_deg+rad_to_deg(angle),360)
 
 func straighten(raw,angle):
 	if is_zero_approx(angle): return
@@ -137,7 +179,7 @@ func straighten(raw,angle):
 	raw.polygon_cm = lines.map(func(w): return [int(w[1].x),int(w[1].y)])
 
 # Drag handles move axis-aligned edges, so completed outlines are straightened to the longest wall.
-func complete_outline(raw_walls,doors):
+func complete_outline(raw_walls,doors,windows):
 	var lines = raw_walls.map(func(w): return [Vector2(w[0],w[1]),Vector2(w[2],w[3])])
 	lines = lines.filter(func(w): return w[0]!=w[1])
 	if lines.is_empty(): return {}
@@ -159,7 +201,10 @@ func complete_outline(raw_walls,doors):
 			extend_loop([lines[start]],lines.slice(0,start)+lines.slice(start+1),0.0,lines,best)
 		outline = best.points
 	if outline.is_empty(): outline = [box.position,Vector2(box.end.x,box.position.y),box.end,Vector2(box.position.x,box.end.y)]
-	return {"autoclosed":true,"polygon_cm":outline.map(func(p): return [int(p.x),int(p.y)]),
+	for window in windows:
+		window.a = Geo.cm(Geo.xy(window.a).rotated(-angle))
+		window.b = Geo.cm(Geo.xy(window.b).rotated(-angle))
+	return {"autoclosed":true,"angle":-angle,"polygon_cm":outline.map(func(p): return [int(p.x),int(p.y)]),
 		"walls":lines.map(func(w): return [w[0].x,w[0].y,w[1].x,w[1].y]),
 		"doors":doors.map(func(p):
 			var turned = Vector2(p[0],p[1]).rotated(-angle)
@@ -270,6 +315,7 @@ func load_pack(folder):
 				if not room is Dictionary: continue
 				for key in ["unclosed","autoclosed","walls","scanned"]: room.erase(key)
 				room.digests = [JSON.stringify(room).sha256_text()]
+				room.erase("windows")
 		return pack
 	if not FileAccess.file_exists(folder.path_join(CapturePackageSchema.ROOM_JSON)) or not FileAccess.file_exists(folder.path_join(CapturePackageSchema.ROOM_VIDEO)): return {}
 	var digest = fingerprint(folder)
@@ -286,6 +332,7 @@ func same_shape(a,b):
 
 func reviewed(existing,room):
 	if existing.has("captures"): return room.digests[0] in existing.captures
+	if room.get("furniture",[]).any(ScanFurniture.measured): return false
 	# Rooms accepted by older versions carry no digest. Their edit history still has the scanned outline.
 	var shapes = [existing.polygon_cm]
 	for step in ws.stack.past:
@@ -489,7 +536,7 @@ func strays():
 	var raw = queue[0]
 	var points = raw.polygon_cm.map(func(p): return Vector2(shifted(p)[0],shifted(p)[1]))
 	var settled = kept_doors().values().map(func(d): return d.opening_id)+loose.keys().filter(func(id): return not loose[id])
-	for kind in ["opening","furniture","fixture","device"]:
+	for kind in ["opening","fixture","device"]:
 		for item in ws.items(kind):
 			var p = Vector2(item.position_cm[0],item.position_cm[1])
 			if item.room_id!=raw.room_id or item.get("pending",false) or item[ws.keys[kind]] in settled or near_polygon(points,p): continue
@@ -505,6 +552,51 @@ func open_loop(door):
 	copy.connects_room_ids = []
 	return copy
 
+func furniture_patches(raw: Dictionary, room: Dictionary, walls: Array) -> Array:
+	var patches := []
+	var existing: Array = ws.items("furniture").filter(func(item): return raw.replaces and item.room_id==raw.room_id)
+	var names := existing.map(func(item): return item.name)
+	var measured := []
+	var unmatched: Array = room.get("unmatched_scan_furniture",[]).duplicate(true)
+	var used := []
+	for i in raw.get("furniture",[]).size():
+		var source: Dictionary = raw.furniture[i]
+		var center: Array = shifted(confirmed.get(i,source.position_cm))
+		if ScanFurniture.measured(source):
+			measured.append(source.merged({"center_cm":center}))
+			continue
+		# Older PC capture.json fixtures supplied a name and position only.
+		if source.name in names:
+			names.erase(source.name)
+			continue
+		if not raw.replaces:
+			var item: Dictionary = ws.create("furniture",raw.room_id,source.name,center)
+			var fitted := Furniture.place(Furniture.typed(item),Geo.position(item),room,walls,false)
+			if not fitted.is_empty():
+				patches.append(ws.patch("furniture",item.furn_id,fitted))
+				continue
+		var legacy := {"name":source.name,"center_cm":center,"uncertain":source.get("uncertain",false)}
+		ScanFurniture.retain_unmatched(unmatched,legacy,"no_unique_match" if raw.replaces else "no_fit",used)
+	var matches := {} if raw.get("unsure",false) else ScanFurniture.matches(measured,existing)
+	for i in measured.size():
+		var source: Dictionary = measured[i]
+		var old: Dictionary = matches.get(i,{})
+		var reason := "no_unique_match"
+		if not raw.replaces or not old.is_empty():
+			var item: Dictionary = old if not old.is_empty() else ws.create("furniture",raw.room_id,source.name,source.center_cm)
+			if not old.is_empty() and not old.has("scan_measurement"):
+				# An older/manual record owns all displayed fields on its first match.
+				item = Furniture.typed(old).duplicate(true)
+				item.scan_manual_fields = ScanFurniture.EDITABLE+["size_cm.w","size_cm.d","size_cm.h"]
+			var fitted := ScanFurniture.applied(item,source,source.center_cm,room,walls)
+			if not fitted.is_empty():
+				if fitted!=old: patches.append(ws.patch("furniture",item.furn_id,fitted))
+				continue
+			reason = "no_fit"
+		ScanFurniture.retain_unmatched(unmatched,ScanFurniture.observation(source,source.center_cm),reason,used)
+	if not unmatched.is_empty(): room.unmatched_scan_furniture = unmatched
+	return patches
+
 func accept():
 	if queue.is_empty() or queue[0].get("unclosed",false) or missing(): return false
 	if ws.blocked():
@@ -512,7 +604,6 @@ func accept():
 		return false
 	var raw = queue[0]
 	var patches = []
-	var furniture = raw.get("furniture",[])
 	var doors = raw.get("doors",[])
 	var prior = ws.find("room",raw.room_id)
 	var replaces = raw.replaces
@@ -522,18 +613,6 @@ func accept():
 	var partitions := interior_walls(raw,offset)
 	for wall in partitions:
 		patches.append(ws.patch("wall",wall.wall_id,wall))
-	var placement_room := {"room_id":str(raw.room_id),"polygon_cm":raw.polygon_cm.map(shifted)}
-	var placement_walls := Geo.walls_for({"rooms":[placement_room],"walls":partitions})
-	var names = ws.items("furniture").filter(func(f): return replaces and f.room_id==raw.room_id).map(func(f): return f.name)
-	for i in furniture.size():
-		var f = furniture[i]
-		if f.name in names:
-			names.erase(f.name)
-			continue
-		var obj = ws.create("furniture",raw.room_id,f.get("name","家具"),shifted(confirmed.get(i,f.position_cm)))
-		var typed := Furniture.typed(obj)
-		var fitted := Furniture.place(typed,Geo.position(obj),placement_room,placement_walls,false)
-		patches.append(ws.patch("furniture",obj.furn_id,obj if fitted.is_empty() else fitted))
 	var kept = kept_doors()
 	for i in doors.size():
 		if kept.has(i):
@@ -580,7 +659,16 @@ func accept():
 		var copy = (open_loop(row.item) if row.kind=="opening" else row.item).duplicate(true)
 		copy.position_cm = row.to
 		patches.append(ws.patch(row.kind,copy[ws.keys[row.kind]],copy))
+	var peers: Array = ws.rooms().filter(func(other): return other.room_id!=raw.room_id)
+	peers.append(room)
+	var walls := Geo.walls_for({"rooms":peers,"walls":partitions})
+	patches.append_array(furniture_patches(raw,room,walls))
+	patches.append_array(window_patches(raw,offset,walls,patches,replaces))
 	patches.append(ws.patch("room",room.room_id,room))
+	if not raw.get("windows",[]).is_empty():
+		var checked: Dictionary = ws.home.undo_stack.get(WINDOWS_CHECKED,{}).duplicate()
+		checked[room.room_id] = raw.digests[0]
+		ws.home.undo_stack[WINDOWS_CHECKED] = checked
 	if not ws.commit(patches):
 		problem = "没有保存成功，请检查磁盘空间和写入权限，再点「完成编辑」重试"
 		# The room may already be in the unsaved home. Offering it again would add its doors twice.
@@ -594,6 +682,39 @@ func accept():
 	reset()
 	if not ok: problem = "房间已纳入，但画面没有生成，点「完成编辑」会重试"
 	return ok
+
+func window_patches(scan: Dictionary, shift: Vector2, walls: Array, pending := [], retake := false) -> Array:
+	var openings := {}
+	for opening in ws.items("opening"): openings[opening.opening_id] = opening
+	for change in pending:
+		if change.entity_type!="opening": continue
+		if change.after==null: openings.erase(change.entity_id)
+		else: openings[change.entity_id] = change.after
+	var changes := []
+	var matched := {}
+	for window in scan.get("windows",[]):
+		var hit := ScanWindows.locate(window,walls,scan.room_id,shift)
+		if hit.is_empty(): continue
+		var existing := openings.values().filter(func(opening):
+			return ScanWindows.overlaps(window,hit,opening,walls))
+		var item: Dictionary
+		if existing.is_empty():
+			item = ws.create("opening",scan.room_id,"窗",Geo.cm(hit.point))
+		elif retake and existing.size()==1 and existing[0].room_id==scan.room_id and existing[0].get("scan_window",false) and not matched.has(existing[0].opening_id):
+			item = existing[0].duplicate(true)
+		else:
+			continue
+		var center := Geo.cm(hit.point)
+		item.merge({"position_cm":center,"origin_cm":center,"width_cm":window.width_cm,
+			"height_cm":window.height_cm,"sill_height_cm":window.sill_height_cm,"scan_window":true},true)
+		matched[item.opening_id] = true
+		openings[item.opening_id] = item
+		var patch: Dictionary = ws.patch("opening",item.opening_id,item)
+		var index := pending.find_custom(func(change):
+			return change.entity_type=="opening" and change.entity_id==item.opening_id)
+		if index>=0: pending[index].after = item
+		elif patch.before!=item: changes.append(patch)
+	return changes
 
 func apply_door_measurement(door: Dictionary, scan_door: Dictionary):
 	if scan_door.has("width_cm"):
@@ -678,6 +799,32 @@ func recover_interiors() -> Array:
 		updated.interior_capture = candidate.digests[0]
 		patches.append(ws.patch("room",id,updated))
 	if not patches.is_empty() and not ws.blocked() and not ws.failed: ws.commit(patches)
+	return retake
+
+func recover_windows() -> Array:
+	var retake := []
+	var patches := []
+	var saved: Dictionary = ws.home.undo_stack.get(WINDOWS_CHECKED,{})
+	var checked := saved.duplicate()
+	var walls := Geo.walls_for(ws.home.floors[0])
+	for id in accepted_scans:
+		var sources: Array = accepted_scans[id]
+		sources.sort_custom(func(a,b): return a.taken>b.taken)
+		var candidate: Dictionary = sources[0].scan
+		var digest: String = candidate.digests[0]
+		if checked.get(id)==digest or candidate.get("windows",[]).is_empty(): continue
+		var room: Dictionary = ws.find("room",id)
+		var fit := exact_alignment(candidate,room.polygon_cm)
+		if fit.is_empty() or (sources.size()>1 and sources[0].taken==sources[1].taken):
+			retake.append(room.name)
+			continue
+		patches.append_array(window_patches(fit.raw,fit.offset,walls,patches))
+		checked[id] = digest
+	if checked==saved or ws.blocked() or ws.failed: return retake
+	ws.home.undo_stack[WINDOWS_CHECKED] = checked
+	var ok: bool = ws.save() if patches.is_empty() else ws.commit(patches)
+	if ok: ws.before_edit.undo_stack[WINDOWS_CHECKED] = checked
+	elif not ws.failed: ws.home.undo_stack[WINDOWS_CHECKED] = saved
 	return retake
 
 func overlaps_recovered_door(existing: Dictionary, scanned: Dictionary, hit: Dictionary, walls: Array) -> bool:

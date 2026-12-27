@@ -160,7 +160,7 @@ func label_entities() -> Array:
 						if row.opening.opening_id!=id: continue
 						entry.point = project_vector(row.center)
 						entry.hit_size = (project_vector(row.b)-project_vector(row.a)).abs()+Vector2(12,12)
-						entry.regions = Art.opening_hit_regions(row,floor_data.rooms,project_vector,ratio)
+						entry.regions = Art.opening_hit_regions(row,project_vector,ratio)
 						break
 				"furniture":
 					entry.point = project_vector(Geo.position(item))

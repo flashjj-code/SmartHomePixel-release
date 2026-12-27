@@ -24,98 +24,207 @@ static func palette(night: bool) -> Dictionary:
 
 static func opening_layout(floor_plan: Dictionary, selected := "") -> Dictionary:
 	var walls := Geo.walls_for(floor_plan)
+	var placeholders := {}
+	for room in floor_plan.rooms:
+		if room.get("placeholder",false): placeholders[room.room_id] = true
+	var neighbors := walls.filter(func(w): return not placeholders.has(w.room_id))
+	var sections := walls.map(func(w): return Geo.wall_sections(w,neighbors))
 	var cuts := {}
+	var glass_edges := {}
 	var openings := []
 	var visible := Geo.visible_openings(floor_plan.get("openings",[]),floor_plan.rooms,selected,walls)
 	for opening in visible:
 		var hit := Geo.nearest(walls,Geo.position(opening),opening.get("room_id",""))
 		if hit.is_empty(): continue
 		var wall: Dictionary = hit.wall
+		var index := walls.find(wall)
 		var width := maxf(1.0,opening.get("width_cm",90))
 		var center := Geo.fit_center(hit,width)
 		var half: Vector2 = wall.axis*minf(width,wall.a.distance_to(wall.b))*0.5
-		openings.append({"wall":wall,"opening":opening,"center":center,"a":center-half,"b":center+half})
+		var row := {"wall":wall,"opening":opening,"center":center,"a":center-half,"b":center+half}
+		openings.append(row)
+		var along: float = (center-wall.a).dot(wall.axis)
+		if not Geo.is_door(opening):
+			var span := Vector2(along-half.length(),along+half.length())
+			row.pieces = []
+			for section in sections[index]:
+				var part := Vector2(maxf(span.x,section.span.x),minf(span.y,section.span.y))
+				if part.y-part.x<=0.001: continue
+				row.pieces.append(wall_piece(wall,part,section.height))
+				if section.height==Geo.BACK_CM: add_cut(cuts,index,part)
+				elif section.height==Geo.LOW_CM:
+					# Split the painted face at the sash without cutting through the wall.
+					add_cut(glass_edges,index,Vector2.ONE*part.x)
+					add_cut(glass_edges,index,Vector2.ONE*part.y)
+			continue
+		for section in sections[index]:
+			if along>section.span.y+0.001: continue
+			row.pieces = [wall_piece(wall,Vector2(along-half.length(),along+half.length()),section.height)]
+			break
 		for i in walls.size():
 			var other: Dictionary = walls[i]
 			if other!=wall:
-				var limit := Geo.PAIR_CM if Geo.is_door(opening) else Geo.SNAP_CM
 				if other.room_id==wall.room_id or not Geo.opposite_wall(wall,other,INF): continue
-				if absf((center-other.a).dot(other.out))>limit+0.001: continue
+				if absf((center-other.a).dot(other.out))>Geo.PAIR_CM+0.001: continue
 			# Project the two jambs onto both faces of a shared boundary.
 			var a: float = (center-half-other.a).dot(other.axis)
 			var b: float = (center+half-other.a).dot(other.axis)
 			var length: float = other.a.distance_to(other.b)
 			var cut := Vector2(clampf(minf(a,b),0,length),clampf(maxf(a,b),0,length))
-			if cut.x>=cut.y: continue
-			if not Geo.is_door(opening) and Geo.wall_height(other,floor_plan.rooms)!=Geo.BACK_CM: continue
-			if not cuts.has(i): cuts[i] = []
-			cuts[i].append(cut)
-	return {"walls":walls,"cuts":cuts,"openings":openings}
+			if cut.x<cut.y: add_cut(cuts,i,cut)
+	return {"walls":walls,"sections":sections,"cuts":cuts,"glass_edges":glass_edges,
+		"openings":openings,"placeholders":placeholders}
+
+static func add_cut(cuts: Dictionary, index: int, span: Vector2):
+	if not cuts.has(index): cuts[index] = []
+	cuts[index].append(span)
+
+static func wall_piece(wall: Dictionary, span: Vector2, height: float) -> Dictionary:
+	return {"a":wall.a+wall.axis*span.x,"b":wall.a+wall.axis*span.y,"height":height}
 
 static func draw_structure(canvas: CanvasItem, floor_plan: Dictionary, project: Callable,
 		scale_cm: float, night: bool, furniture := [], selected := ""):
 	var colors := palette(night)
 	var layout := opening_layout(floor_plan,selected)
-	var high := wall_joins(canvas,layout.walls,floor_plan.rooms,project,scale_cm,colors,Geo.BACK_CM)
-	var low := furniture.duplicate()
-	var front := wall_joins(canvas,layout.walls,floor_plan.rooms,project,scale_cm,colors,Geo.EDGE_CM)
+	var walls := []
 	for i in layout.walls.size():
 		var wall: Dictionary = layout.walls[i]
-		var height := Geo.wall_height(wall,floor_plan.rooms)
+		for section in layout.sections[i]:
+			walls.append(wall.merged(wall_piece(wall,section.span,section.height),true))
+	var high := wall_joins(canvas,walls,project,scale_cm,colors,Geo.BACK_CM)
+	var low := furniture.duplicate()
+	var front := wall_joins(canvas,walls,project,scale_cm,colors,Geo.EDGE_CM)
+	for i in layout.walls.size():
+		var wall: Dictionary = layout.walls[i]
 		var spans: Array = layout.cuts.get(i,[]).duplicate()
-		if height==Geo.LOW_CM and not wall.get("interior",false):
+		spans.append_array(layout.glass_edges.get(i,[]))
+		if not layout.placeholders.has(wall.room_id):
 			for j in i:
 				var other: Dictionary = layout.walls[j]
-				if other.get("interior",false) or wall.room_id==other.room_id: continue
-				if wall.out.dot(other.out)>-0.98 or Geo.wall_height(other,floor_plan.rooms)!=Geo.LOW_CM: continue
-				if absf((wall.a-other.a).dot(other.out))>Geo.THICKNESS_CM: continue
-				var length: float = wall.a.distance_to(wall.b)
-				var a: float = (other.a-wall.a).dot(wall.axis)
-				var b: float = (other.b-wall.a).dot(wall.axis)
-				spans.append(Vector2(clampf(minf(a,b),0,length),clampf(maxf(a,b),0,length)))
-		if height==Geo.EDGE_CM:
-			var a: Vector2 = project.call(wall.a)
-			var b: Vector2 = project.call(wall.b)
-			front.append({"draw":band.bind(canvas,a,b,-24*scale_cm,0.0,colors.end)})
+				if layout.placeholders.has(other.room_id): continue
+				var shared := Geo.shared_wall_span(wall,other)
+				if shared.y-shared.x>0.001: spans.append(shared)
 		spans.sort_custom(func(a,b): return a.x<b.x)
 		spans.append(Vector2.ONE*wall.a.distance_to(wall.b))
-		var start := 0.0
-		for span in spans:
-			if span.x>start:
-				var a: Vector2 = wall.a+wall.axis*start
-				var b: Vector2 = wall.a+wall.axis*span.x
-				var row := {"depth":(a+b).dot(Vector2.ONE)*0.5,"draw":draw_wall.bind(
-					canvas,project,scale_cm,a,b,wall.out,height,colors)}
-				if height==Geo.BACK_CM: high.append(row)
-				elif height==Geo.EDGE_CM: front.append(row)
-				else: low.append(row)
-			start = maxf(start,span.y)
+		for section in layout.sections[i]:
+			var height: float = section.height
+			if height==Geo.EDGE_CM:
+				var piece := wall_piece(wall,section.span,height)
+				front.append({"draw":band.bind(canvas,project.call(piece.a),project.call(piece.b),-24*scale_cm,0.0,colors.end)})
+			var start: float = section.span.x
+			for span in spans:
+				var end := minf(span.x,section.span.y)
+				if end>start+0.001:
+					var piece := wall_piece(wall,Vector2(start,end),height)
+					var row := {"depth":(piece.a+piece.b).dot(Vector2.ONE)*0.5,"draw":draw_wall.bind(
+						canvas,project,scale_cm,piece.a,piece.b,wall.out,height,colors)}
+					if height==Geo.BACK_CM: high.append(row)
+					elif height==Geo.EDGE_CM: front.append(row)
+					else:
+						row.partition = {"a":piece.a,"b":piece.b,"out":wall.out,"axis":wall.axis}
+						low.append(row)
+				start = maxf(start,span.y)
+				if end>=section.span.y: break
+	var low_glass := []
 	for row in layout.openings:
-		var height := Geo.wall_height(row.wall,floor_plan.rooms)
 		var door := Geo.is_door(row.opening)
-		var frame := {"depth":row.center.dot(Vector2.ONE),"draw":draw_opening.bind(
-			canvas,project,scale_cm,row,height,colors)}
 		if door and row.opening.opening_id==selected and not row.opening.get("passage",false):
 			draw_swing(canvas,project,scale_cm,row,colors.frame)
-		if height==Geo.BACK_CM and not row.opening.get("passage",false): high.append(frame)
-		elif not door and height==Geo.EDGE_CM: front.append(frame)
-		else: low.append(frame)
-	for rows in [high,low]:
-		rows.sort_custom(func(a,b): return a.depth<b.depth)
+		for piece in row.pieces:
+			var height: float = piece.height
+			var frame := {"depth":(piece.a+piece.b).dot(Vector2.ONE)*0.5,"draw":draw_opening.bind(
+				canvas,project,scale_cm,row.merged(piece,true),height,colors)}
+			if height==Geo.BACK_CM and not row.opening.get("passage",false): high.append(frame)
+			elif not door and height==Geo.EDGE_CM: front.append(frame)
+			elif not door:
+				frame.partition = {"a":piece.a,"b":piece.b,"out":row.wall.out,"axis":row.wall.axis}
+				frame.glass = true
+				low_glass.append(frame)
+			else: low.append(frame)
+	# Keep depth as the default when no overlapping surface constrains the order.
+	low.sort_custom(func(a,b): return a.depth<b.depth)
+	for frame in low_glass:
+		var index := low.find_custom(func(row): return row.depth>frame.depth)
+		low.insert(low.size() if index<0 else index,frame)
+	high.sort_custom(func(a,b): return a.depth<b.depth)
+	for rows in [high,order_low_rows(low)]:
 		for row in rows: row.draw.call()
 	for row in front: row.draw.call()
 
+static func order_low_rows(rows: Array) -> Array:
+	var prerequisites := {}
+	var furniture := []
+	var glass := []
+	for i in rows.size():
+		if rows[i].has("footprint"): furniture.append(i)
+		if rows[i].get("glass",false): glass.append(i)
+	for i in rows.size():
+		if not rows[i].has("partition"): continue
+		if not rows[i].get("glass",false):
+			for sash in glass:
+				if not overlaps_low_glass(rows[i].partition,rows[sash].partition): continue
+				if not prerequisites.has(sash): prerequisites[sash] = []
+				prerequisites[sash].append(i)
+		for item in furniture:
+			var side := furniture_side(rows[i].partition,rows[item].footprint)
+			if side==0: continue
+			var before: int = i if side>0 else item
+			var after: int = item if side>0 else i
+			if not prerequisites.has(after): prerequisites[after] = []
+			prerequisites[after].append(before)
+	if prerequisites.is_empty(): return rows
+	var remaining := range(rows.size())
+	var ordered := []
+	while not remaining.is_empty():
+		var ready := remaining.find_custom(func(i):
+			return not prerequisites.get(i,[]).any(func(j): return j in remaining))
+		if ready<0: break
+		ordered.append(rows[remaining.pop_at(ready)])
+	# Intersecting furniture can have no single valid painter order. Keep depth order for that remainder.
+	ordered.append_array(remaining.map(func(i): return rows[i]))
+	return ordered
+
+static func overlaps_low_glass(wall: Dictionary, glass: Dictionary) -> bool:
+	if absf(wall.axis.dot(glass.axis))<0.98: return false
+	var a: Vector2 = glass.a-wall.a
+	var b: Vector2 = glass.b-wall.a
+	if maxf(absf(a.dot(wall.out)),absf(b.dot(wall.out)))>Geo.THICKNESS_CM+0.001: return false
+	var first := minf(a.dot(wall.axis),b.dot(wall.axis))
+	var last := maxf(a.dot(wall.axis),b.dot(wall.axis))
+	return minf(last,wall.a.distance_to(wall.b))-maxf(first,0)>0.001
+
+static func furniture_side(partition: Dictionary, footprint: Rect2) -> int:
+	var normal: Vector2 = partition.out
+	if normal.dot(Vector2.ONE)<0: normal = -normal
+	var length: float = partition.a.distance_to(partition.b)
+	var first := INF
+	var last := -INF
+	var near := INF
+	var far := -INF
+	for corner in Furniture.corners(footprint):
+		var offset: Vector2 = corner-partition.a
+		var along: float = offset.dot(partition.axis)
+		var across := offset.dot(normal)
+		first = minf(first,along)
+		last = maxf(last,along)
+		near = minf(near,across)
+		far = maxf(far,across)
+	if last<=0 or first>=length or is_zero_approx(normal.dot(Vector2.ONE)): return 0
+	if near>=-0.001 and far>0.001: return 1
+	if far<=0.001 and near< -0.001: return -1
+	return 0
+
 # Neighboring scan outlines may end a couple of centimeters apart. Close the
 # exposed wall face between the ends while keeping the stored outlines intact.
-static func wall_joins(canvas: CanvasItem, walls: Array, rooms: Array,
+static func wall_joins(canvas: CanvasItem, walls: Array,
 		project: Callable, s: float, colors: Dictionary, height: float) -> Array:
 	var joins := []
 	for i in walls.size():
 		var a: Dictionary = walls[i]
-		if Geo.wall_height(a,rooms)!=height: continue
+		if a.height!=height: continue
 		for j in i:
 			var b: Dictionary = walls[j]
-			if a.room_id==b.room_id or Geo.wall_height(b,rooms)!=height: continue
+			if a.room_id==b.room_id or b.height!=height: continue
 			if a.out.dot(b.out)<0.98: continue
 			for ends in [[a.a,b.b],[a.b,b.a]]:
 				var gap: Vector2 = (ends[0]-ends[1]).abs()
@@ -171,8 +280,9 @@ static func draw_opening(canvas: CanvasItem, project: Callable, s: float, row: D
 	var door := Geo.is_door(row.opening)
 	var passage: bool = row.opening.get("passage",false)
 	if height==Geo.BACK_CM and not passage:
-		var top := (LEAF_HEIGHT if door else WINDOW_TOP)*s
-		var bottom := (0.0 if door else WINDOW_BOTTOM)*s
+		var span := Vector2(0,LEAF_HEIGHT) if door else window_band(row.opening)
+		var bottom := span.x*s
+		var top := span.y*s
 		if not door:
 			band(canvas,a,b,0,bottom,colors.top)
 			band(canvas,a,b,top,Geo.BACK_CM*s,colors.top)
@@ -181,7 +291,8 @@ static func draw_opening(canvas: CanvasItem, project: Callable, s: float, row: D
 		band(canvas,a,b,bottom,top,colors.frame)
 		var left := a.lerp(b,0.06)
 		var right := a.lerp(b,0.94)
-		band(canvas,left,right,bottom+4*s,top-4*s,colors.leaf if door else colors.glass)
+		var inset := minf(4*s,(top-bottom)*0.25)
+		band(canvas,left,right,bottom+inset,top-inset,colors.leaf if door else colors.glass)
 		if door:
 			for y in [13,62]:
 				band(canvas,a.lerp(b,0.18),a.lerp(b,0.76),y*s,(y+37)*s,colors.panel)
@@ -208,14 +319,27 @@ static func draw_opening(canvas: CanvasItem, project: Callable, s: float, row: D
 		quad(canvas,p+step,p+step+side,p+step+side+Vector2.UP*post,p+step+Vector2.UP*post,colors.end)
 	if not passage: band(canvas,a,b,post-POST_WIDTH*s,post,colors.frame)
 
-static func opening_hit_regions(row: Dictionary, rooms: Array, project: Callable, s: float) -> Array:
-	var height := Geo.wall_height(row.wall,rooms)
+static func window_band(opening: Dictionary) -> Vector2:
+	if not opening.get("scan_window",false): return Vector2(WINDOW_BOTTOM,WINDOW_TOP)
+	var bottom := clampf(opening.sill_height_cm/280.0*Geo.BACK_CM,0,Geo.BACK_CM-2)
+	var height: float = opening.height_cm/280.0*Geo.BACK_CM
+	return Vector2(bottom,clampf(bottom+height,bottom+2,Geo.BACK_CM))
+
+static func opening_hit_regions(row: Dictionary, project: Callable, s: float) -> Array:
+	var regions := []
+	for piece in row.pieces:
+		regions.append_array(opening_piece_hit_regions(row.merged(piece,true),project,s))
+	return regions
+
+static func opening_piece_hit_regions(row: Dictionary, project: Callable, s: float) -> Array:
+	var height: float = row.height
 	var door := Geo.is_door(row.opening)
 	var passage: bool = row.opening.get("passage",false)
 	var a: Vector2 = project.call(row.a)
 	var b: Vector2 = project.call(row.b)
 	if height==Geo.BACK_CM and not passage:
-		return [hit_band(a,b,0.0 if door else WINDOW_BOTTOM*s,(LEAF_HEIGHT if door else WINDOW_TOP)*s)]
+		var span := Vector2(0,LEAF_HEIGHT) if door else window_band(row.opening)
+		return [hit_band(a,b,span.x*s,span.y*s)]
 	if not door: return [hit_band(a,b,height*s-4,height*s+4)]
 	var post := (PASSAGE_HEIGHT if passage else FRAME_HEIGHT)*s
 	var step: Vector2 = project.call(row.a+row.wall.axis*minf(POST_WIDTH,row.a.distance_to(row.b)*0.5))-a
@@ -255,6 +379,7 @@ static func furniture_rows(canvas: CanvasItem, items: Array, project: Callable, 
 				overlap = true
 				break
 		rows.append({"depth":Geo.position(item).dot(Vector2.ONE),
+			"footprint":Furniture.footprint(item),
 			"draw":draw_furniture.bind(canvas,Furniture.typed(item),project,s,night,accent if overlap else Color.TRANSPARENT)})
 	return rows
 
@@ -264,7 +389,7 @@ static func furniture_hit_regions(item: Dictionary, project: Callable, s: float)
 	for corner in Furniture.corners(Furniture.footprint(spec)):
 		var p: Vector2 = project.call(corner)
 		points.append(p)
-		points.append(p+Vector2.UP*minf(spec.size_cm.h,120)*s)
+		points.append(p+Vector2.UP*minf(roundf(spec.size_cm.h),120)*s)
 	return [Geometry2D.convex_hull(points)]
 
 static func draw_furniture(canvas: CanvasItem, item: Dictionary, project: Callable, s: float,
@@ -276,7 +401,7 @@ static func draw_furniture(canvas: CanvasItem, item: Dictionary, project: Callab
 	var line := Color("5d3726").darkened(dim)
 	var fabric := Color("68a8a4").darkened(dim)
 	var white := Color("fff1d9").darkened(dim)
-	var h := minf(item.size_cm.h,120)
+	var h := minf(roundf(item.size_cm.h),120)
 	var turn := posmod(roundi(item.get("rotation_deg",0)/90.0),4)
 	var p := furniture_point.bind(Furniture.dimensions(item),Furniture.footprint(item).get_center(),turn,project,s)
 	var metal: bool = item.type in ["fridge","washer"]

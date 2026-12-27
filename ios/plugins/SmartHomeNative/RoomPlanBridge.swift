@@ -593,10 +593,77 @@ public final class RoomPlanBridge: NSObject, RoomCaptureSessionDelegate {
                 "center_height_cm": cm(a.y), "height_cm": cm(surface.dimensions.y)]
     }
 
+    private static func floorHeight(_ room: CapturedRoom) -> Float? {
+        var heights: [Float] = []
+        if #available(iOS 17.0, *) {
+            heights = room.floors.map { $0.transform.columns.3.y }.filter { $0.isFinite }
+        }
+        if heights.isEmpty {
+            heights = room.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }
+                .filter { $0.isFinite }
+        }
+        heights.sort()
+        guard !heights.isEmpty else { return nil }
+        return (heights[(heights.count - 1) / 2] + heights[heights.count / 2]) / 2
+    }
+
+    private static func objectCategory(_ category: CapturedRoom.Object.Category) -> (String, String) {
+        switch category {
+        case .bathtub: return ("bathtub", "浴缸")
+        case .bed: return ("bed", "床")
+        case .chair: return ("chair", "椅子")
+        case .dishwasher: return ("dishwasher", "洗碗机")
+        case .fireplace: return ("fireplace", "壁炉")
+        case .oven: return ("oven", "烤箱")
+        case .refrigerator: return ("refrigerator", "冰箱")
+        case .sink: return ("sink", "水槽")
+        case .sofa: return ("sofa", "沙发")
+        case .stairs: return ("stairs", "楼梯")
+        case .storage: return ("storage", "储物柜")
+        case .stove: return ("stove", "炉灶")
+        case .table: return ("table", "桌子")
+        case .television: return ("television", "电视")
+        case .toilet: return ("toilet", "马桶")
+        case .washerDryer: return ("washerDryer", "洗衣机或烘干机")
+        @unknown default: return (String(describing: category), "未知家具")
+        }
+    }
+
+    private static func object(_ object: CapturedRoom.Object, floor: Float?) -> [String: Any] {
+        let (category, name) = objectCategory(object.category)
+        let center = object.transform.columns.3
+        let widthAxis = object.transform.columns.0
+        let dimensions = object.dimensions
+        let angle = atan2(widthAxis.z, widthAxis.x) * 180 / .pi
+        let confidence: String
+        switch object.confidence {
+        case .low: confidence = "low"
+        case .medium: confidence = "medium"
+        case .high: confidence = "high"
+        @unknown default: confidence = "unknown"
+        }
+        func cm(_ meters: Float) -> Int { Int((meters * 100).rounded()) }
+        // Convert the shortest decimal preserving the measured Float, so 1.4 m stays exactly 140 cm.
+        func heightCM(_ meters: Float) -> Double {
+            (Double(String(meters)) ?? Double(meters)) * 100
+        }
+        var result: [String: Any] = [
+            "name": name, "raw_category": category,
+            "position_cm": [cm(center.x), cm(center.z)],
+            "size_cm": ["w": cm(dimensions.x), "d": cm(dimensions.z), "h": heightCM(dimensions.y)],
+            "rotation_deg": Double(angle), "confidence": confidence,
+            "uncertain": confidence == "low" || confidence == "unknown"
+        ]
+        if let floor { result["center_height_cm"] = heightCM(center.y - floor) }
+        return result
+    }
+
     private static func geometry(id: String, room: CapturedRoom) -> [String: Any] {
-        ["room_id": id, "unit": "cm", "walls": room.walls.map(surface),
+        let floor = floorHeight(room)
+        return ["room_id": id, "unit": "cm", "walls": room.walls.map(surface),
          "doors": room.doors.map(surface), "windows": room.windows.map(surface),
-         "openings": room.openings.map(surface)]
+         "openings": room.openings.map(surface),
+         "furniture": room.objects.map { object($0, floor: floor) }]
     }
 
     private static func write(_ geometry: [String: Any], to url: URL) throws {

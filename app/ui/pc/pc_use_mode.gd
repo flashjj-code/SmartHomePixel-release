@@ -51,6 +51,7 @@ var runtime = {}
 var map_cameras = {}
 var camera_home := ""
 var interior_retakes := []
+var window_retakes := []
 const MapGeo = preload("map_geometry.gd")
 const Furniture = preload("furniture_geometry.gd")
 
@@ -522,6 +523,7 @@ func open_home(id):
 	review = Review.new(ws)
 	review.scan()
 	interior_retakes = review.recover_interiors()
+	window_retakes = []
 	room_id = ws.rooms()[0].room_id
 	refresh()
 	if ws.recovered:
@@ -668,11 +670,16 @@ func leave(to=""):
 		refresh()
 
 func enter():
+	var notice := ""
 	if not editing and not ws.failed:
 		ws.before_edit = ws.home.duplicate(true)
 		ws.migrate_furniture()
+		if not ws.failed: notice = ws.repair_room_joins()
+		if not ws.failed: window_retakes = review.recover_windows()
 	editing = true
 	refresh()
+	if ws.failed: ui.notice("自动保存失败")
+	elif notice!="": ui.notice(notice)
 
 func room_index():
 	for i in ws.rooms().size():
@@ -724,7 +731,7 @@ func refresh():
 	ui.button(bar,"夜晚" if night else "白天",176,7,78,36,func(): ui.flip(); refresh())
 	ui.button(bar,"%d 个房间待核对"%review.queue.size(),266,7,164,36,show_review).disabled = review.queue.is_empty()
 	if editing:
-		if interior_retakes.is_empty(): ui.label_at(bar,"编辑中  ·  5 厘米",458,7,156,36,15)
+		if interior_retakes.is_empty() and window_retakes.is_empty(): ui.label_at(bar,"编辑中  ·  5 厘米",458,7,156,36,15)
 		ui.button(bar,"撤销",692,7,92,36,history.bind(false))
 		ui.button(bar,"重做",790,7,92,36,history.bind(true))
 		ui.button(bar,"返回使用",972,7,118,36,leave)
@@ -739,8 +746,11 @@ func refresh():
 	sidebar()
 	if ws.failed: ui.notice("自动保存失败")
 	if reading: draw_review()
-	elif not interior_retakes.is_empty():
-		var message := "请重拍 "+"、".join(interior_retakes)
+	elif not interior_retakes.is_empty() or not window_retakes.is_empty():
+		var retakes := interior_retakes.duplicate()
+		for name in window_retakes:
+			if not name in retakes: retakes.append(name)
+		var message := "请重拍 "+"、".join(retakes)
 		var width := 250 if editing else 112
 		var prompt: Label = ui.label_at(bar,message,434,7,width,36,13)
 		prompt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -1120,6 +1130,7 @@ func draw_review():
 	if not raw.get("unclosed",false):
 		var title = ("数量已确认" if review.counted else "数量对吗？点一下确认")+" · 家具 %d 件 · 门 %d 扇"%[furniture.size(),doors.size()-passages]
 		if passages: title += " · 门洞 %d 处"%passages
+		if not raw.get("windows",[]).is_empty(): title += " · 窗 %d 扇"%raw.windows.size()
 		review_rows[["count",0]] = check(p,title,22,66,review.counted,func(): review.counted = not review.counted; refresh())
 	var top = review_list.scroll_vertical if is_instance_valid(review_list) and review_list.get_meta("scan")==raw.digests else 0
 	var sc = ui.put(p,ScrollContainer.new(),22,116,474,292)
@@ -1287,6 +1298,8 @@ func draw_alignment(canvas,raw):
 		else: canvas.draw_circle(position,6,tint)
 		canvas.draw_string(ui.wood.default_font,position+Vector2(8,-7),str(i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,13,ui.wood.tone("ink"))
 	for door in review.loose_doors(): canvas.draw_arc(point.call(door.position_cm),6,0,TAU,20,ui.wood.tone("accent"),2)
+	for window in raw.get("windows",[]):
+		canvas.draw_line(point.call(review.shifted(window.a)),point.call(review.shifted(window.b)),Color("68a8a4"),3,true)
 
 func nudge(i):
 	review.nudge([-5,5,0,0][i],[0,0,-5,5][i])
@@ -1311,7 +1324,9 @@ func accept_review():
 		return
 	var name: String = review.queue[0].name
 	var ok = await review.accept()
-	if ok: interior_retakes.erase(name)
+	if ok:
+		interior_retakes.erase(name)
+		window_retakes.erase(name)
 	reading = (ok or reading) and not review.queue.is_empty()
 	refresh()
 	if not ok: ui.notice(review.problem)

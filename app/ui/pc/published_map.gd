@@ -2,6 +2,7 @@ extends "map_camera_view.gd"
 
 const Art = preload("map_art.gd")
 const Geo = preload("map_geometry.gd")
+const ScanFurniture = preload("scan_furniture.gd")
 const Fx = preload("res://render/anim/device_fx_manager.gd")
 const Lighting = preload("res://render/shaders/room_lighting.gdshader")
 var data = {}
@@ -116,7 +117,7 @@ func label_entities() -> Array:
 	for row in layout.openings:
 		items.append({"kind":"opening","id":row.opening.opening_id,"name":row.opening.get("name","门"),
 			"point":project_structure_cm(row.center),
-			"regions":Art.opening_hit_regions(row,floor_data.rooms,project_structure_cm,ratio),
+			"regions":Art.opening_hit_regions(row,project_structure_cm,ratio),
 			"hit_size":(plane(row.b-row.a)*ratio).abs()+Vector2(12,12)})
 	for item in data.furniture:
 		var position := Geo.position(item)
@@ -144,6 +145,7 @@ func load_map(folder,version):
 	data = MapPackageSchema.from_snapshot(files)
 	if data.home_id!=pc.ws.home.home_id or data.map_version!=version: return false
 	pc.ws.convert_positions(data,false)
+	data.furniture = data.furniture.map(ScanFurniture.mapped)
 	return true
 
 func project(pos):
