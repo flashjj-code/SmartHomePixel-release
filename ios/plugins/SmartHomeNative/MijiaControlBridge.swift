@@ -30,6 +30,17 @@ public final class MijiaControlBridge: NSObject {
         #endif
         screen = MijiaScreen(control)
         super.init()
+        #if targetEnvironment(simulator)
+        if fixture {
+            screen.simulatedBadge = { home, device in
+                switch (home, device) {
+                case ("20", "1001"): return MijiaCopy.executing
+                case ("10", "2001"): return MijiaCopy.unknown
+                default: return nil
+                }
+            }
+        }
+        #endif
         screen.capture = { [weak self] in self?.captureRequested = true }
         screen.save = { [weak self] in
             self?.screen.control.savePhoto { [weak self] url, check in

@@ -4,7 +4,6 @@ enum MijiaCopy {
     static let skip = "先拍房间"
     static let capture = "拍房间"
     static let back = "返回"
-    static let control = "控制"
     static let savePhoto = "保存到相册"
     static let confirmSave = "保存到相册？"
     static let save = "保存"
@@ -37,4 +36,7 @@ enum MijiaCopy {
     static let close = "关闭"
     static let more = "更多"
     static let offline = "离线"
+    static let executing = "执行中"
+    static let unknown = "结果未知"
+    static let device = "设备"
 }

@@ -25,6 +25,11 @@ final class MijiaUITests: XCTestCase {
         add(image)
     }
 
+    private func device(_ label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "mijia-device")
+            .matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+    }
+
     func testPhotoLoginHouseSwitchRefreshRestoreAndLogout() {
         XCTAssertTrue(app.staticTexts["登录米家"].waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["网页登录"].exists)
@@ -36,7 +41,8 @@ final class MijiaUITests: XCTestCase {
         touch("保存到相册")
         touch("保存")
         touch("打开米家")
-        XCTAssertTrue(app.staticTexts["示例台灯"].waitForExistence(timeout: 10))
+        XCTAssertTrue(device("执行中").waitForExistence(timeout: 10))
+        XCTAssertFalse(device("结果未知").exists)
         if app.buttons["删掉相册里的登录码"].exists { touch("删掉相册里的登录码") }
         XCTAssertTrue(app.buttons["示例乙屋，切换房子"].exists)
         saveScreenshot("i1-01-list-portrait")
@@ -48,6 +54,8 @@ final class MijiaUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         touch("示例甲屋")
         XCTAssertTrue(app.staticTexts["示例书房"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(device("结果未知").waitForExistence(timeout: 6))
+        XCTAssertFalse(device("执行中").exists)
         XCUIDevice.shared.orientation = .landscapeLeft
         let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { [app] _, _ in
             app.frame.width > app.frame.height
@@ -57,11 +65,11 @@ final class MijiaUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         touch("更多")
         touch("刷新设备")
-        XCTAssertTrue(app.staticTexts["示例台灯"].waitForExistence(timeout: 6))
+        XCTAssertTrue(device("示例台灯").waitForExistence(timeout: 6))
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["示例甲屋，切换房子"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["示例台灯"].waitForExistence(timeout: 6))
+        XCTAssertTrue(device("示例台灯").waitForExistence(timeout: 6))
         Thread.sleep(forTimeInterval: 0.5)
         touch("更多")
         touch("退出登录")
