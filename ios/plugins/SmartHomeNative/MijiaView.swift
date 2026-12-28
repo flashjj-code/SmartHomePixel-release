@@ -291,7 +291,7 @@ struct MijiaView: View {
                 VStack(spacing: 0) {
                     header(wide: false)
                     if state.page == .home || state.page == .expired {
-                        tabs(wide: false).padding(.horizontal, 12).padding(.top, 4)
+                        tabs(wide: false).padding(.top, 4)
                     }
                     homeContent(wide: false).padding(.horizontal, 12)
                 }
@@ -391,7 +391,9 @@ struct MijiaView: View {
     private func tabs(wide: Bool) -> some View {
         GeometryReader { viewport in
             let count = CGFloat(max(groups.count, 1))
-            let share = (viewport.size.width - (count - 1) * 2) / count
+            // The tabs have an inset, but the fade must finish at the viewport edge.
+            let inset: CGFloat = wide ? 0 : 12
+            let share = (viewport.size.width - 2 * inset - (count - 1) * 2) / count
             let minimum = min(128, max(48, share))
             ScrollViewReader { proxy in
                 MijiaScroll(vertical: wide) {
@@ -416,6 +418,7 @@ struct MijiaView: View {
                                 .id(group.id)
                         }
                     }
+                    .padding(.horizontal, inset)
                 }
                 .onChange(of: room) { value in
                     if let value { proxy.scrollTo(value) }
@@ -777,12 +780,26 @@ private struct MijiaScroll<Content: View>: View {
     private func edge(leading: Bool) -> some View {
         let near: UnitPoint = vertical ? (leading ? .top : .bottom) : (leading ? .leading : .trailing)
         let far: UnitPoint = vertical ? (leading ? .bottom : .top) : (leading ? .trailing : .leading)
-        let arrow = vertical ? (leading ? "chevron.up" : "chevron.down") : (leading ? "chevron.left" : "chevron.right")
-        return Image(systemName: arrow).font(.system(size: 11, weight: .bold))
-            .frame(width: vertical ? nil : 24, height: vertical ? 24 : nil)
-            .frame(maxWidth: vertical ? .infinity : nil, maxHeight: vertical ? nil : .infinity)
-            .background(LinearGradient(colors: [Wood.background, Wood.background.opacity(0)], startPoint: near, endPoint: far))
-            .allowsHitTesting(false).accessibilityHidden(true)
+        let alignment: Alignment = vertical ? (leading ? .top : .bottom) : (leading ? .leading : .trailing)
+        let side: Edge.Set = vertical ? (leading ? .top : .bottom) : (leading ? .leading : .trailing)
+        let degrees: Double = vertical ? (leading ? 180 : 0) : (leading ? 90 : -90)
+        return LinearGradient(stops: [
+            .init(color: Wood.background.opacity(0), location: 0),
+            .init(color: Wood.background, location: vertical ? 0.72 : 0.62),
+            .init(color: Wood.background, location: 1)
+        ], startPoint: far, endPoint: near)
+        .frame(width: vertical ? nil : 44, height: vertical ? 40 : nil)
+        .overlay(alignment: alignment) {
+            Path { path in
+                path.move(to: CGPoint(x: 3, y: 5.2))
+                path.addLine(to: CGPoint(x: 7, y: 9.2))
+                path.addLine(to: CGPoint(x: 11, y: 5.2))
+            }
+            .stroke(Wood.ink, style: StrokeStyle(lineWidth: 2, lineCap: .square))
+            .frame(width: 14, height: 14).rotationEffect(.degrees(degrees))
+            .padding(side, vertical ? 3 : 4)
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

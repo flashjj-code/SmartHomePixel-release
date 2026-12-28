@@ -153,7 +153,8 @@ final class MijiaUITests: XCTestCase {
     }
 
     @MainActor private func saveScreenshot(_ name: String) {
-        let shot = name.hasSuffix("-landscape") ? settledLandscape() : XCUIScreen.main.screenshot()
+        let settle = name.hasSuffix("-landscape") || name == "i1-extra-room-overflow" || name == "i1-scroll-rooms-end"
+        let shot = settle ? settledLandscape() : XCUIScreen.main.screenshot()
         let image = XCTAttachment(screenshot: shot)
         image.name = name
         image.lifetime = .keepAlways
@@ -263,6 +264,7 @@ final class MijiaUITests: XCTestCase {
         touch(picker, in: app)
         XCTAssertTrue(app.buttons[long].waitForExistence(timeout: 6))
         saveScreenshot("i1-extra-long-house-menu")
+        trace("houses-scroll-prepare")
         turnLandscape(app)
         XCTAssertTrue(app.buttons[long].exists)
         saveScreenshot("i1-extra-house-menu-landscape")
@@ -270,6 +272,12 @@ final class MijiaUITests: XCTestCase {
         app.buttons["示例住宅3"].swipeUp()
         waitForHit(app.buttons["示例住宅8"])
         trace("houses-last-visible")
+        let lastHouse = app.buttons["示例住宅8"]
+        if lastHouse.frame.maxY > app.frame.maxY - 27 + 1 { lastHouse.swipeUp() }
+        saveScreenshot("i1-scroll-houses-end-landscape")
+        // The final row ends at the inner edge (25 pt clearance plus 2 pt border).
+        XCTAssertEqual(app.buttons["示例住宅8"].frame.maxY, app.frame.maxY - 27, accuracy: 1)
+        trace("houses-scroll-end")
         touch(picker, in: app)
         XCTAssertFalse(app.buttons[long].exists)
 
@@ -331,6 +339,7 @@ final class MijiaUITests: XCTestCase {
         XCTAssertFalse(app.buttons["mijia-device"].exists)
         saveScreenshot("i1-extra-expired-return")
 
+        trace("rooms-scroll-prepare")
         reopenList(app, mode: "review-rooms")
         waitForHit(app.buttons["示例房间2"])
         saveScreenshot("i1-extra-room-overflow")
@@ -338,6 +347,11 @@ final class MijiaUITests: XCTestCase {
         app.buttons["示例房间2"].swipeLeft()
         waitForHit(app.buttons["示例房间6"])
         trace("rooms-last-visible")
+        let lastRoom = app.buttons["示例房间6"]
+        if lastRoom.frame.maxX > app.frame.maxX - 12 + 1 { lastRoom.swipeLeft() }
+        saveScreenshot("i1-scroll-rooms-end")
+        XCTAssertEqual(app.buttons["示例房间6"].frame.maxX, app.frame.maxX - 12, accuracy: 1)
+        trace("rooms-scroll-end")
     }
 
     @MainActor func testApprovedCodeFailure() {

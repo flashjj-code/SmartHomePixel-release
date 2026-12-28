@@ -21,6 +21,10 @@ expected = {
     "i1-extra-expired-return", "i1-extra-room-overflow",
 }
 supplemental = []
+scroll = destination.parent / "scroll"
+scroll.mkdir(exist_ok=True)
+endpoints = {"i1-scroll-houses-end-landscape", "i1-scroll-rooms-end"}
+scrolled = []
 
 
 def attachments(value):
@@ -67,7 +71,8 @@ for attachment in attachments(manifest):
         detail = False
     base = Path(name).stem.split("_", 1)[0]
     additional = suffix == ".png" and base in expected
-    if not (formal or detail or additional):
+    endpoint = suffix == ".png" and base in endpoints
+    if not (formal or detail or additional or endpoint):
         continue
     safe_name = Path(name).name
     if not safe_name.endswith(suffix):
@@ -75,6 +80,8 @@ for attachment in attachments(manifest):
     folder, names = (destination, index) if formal else (evidence, extra)
     if additional:
         folder, names = supplement, supplemental
+    if endpoint:
+        folder, names = scroll, scrolled
     output = folder / safe_name
     if output.exists():
         raise ValueError("Duplicate named UI evidence")
@@ -87,7 +94,7 @@ for attachment in attachments(manifest):
         shutil.copyfile(path, output)
     names.append(safe_name)
 
-for folder, names in ((destination, index), (evidence, extra), (supplement, supplemental)):
+for folder, names in ((destination, index), (evidence, extra), (supplement, supplemental), (scroll, scrolled)):
     (folder / "index.json").write_text(json.dumps(sorted(names), indent=2), encoding="utf-8")
 # Preserve missed taps even when a different test has already failed.
 missed = []
@@ -108,3 +115,5 @@ if test_status == 0:
     actual = {Path(name).stem.split("_", 1)[0] for name in supplemental}
     if actual != expected or len(supplemental) != len(expected):
         raise ValueError(f"Expected {len(expected)} supplemental screenshots, missing {sorted(expected - actual)}")
+    if len(scrolled) != len(endpoints) or {Path(n).stem.split("_", 1)[0] for n in scrolled} != endpoints:
+        raise ValueError("Missing or duplicate scroll endpoint evidence")
