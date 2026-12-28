@@ -14,6 +14,7 @@ final class MijiaScreen: ObservableObject {
     var openMijia: () -> Void = {}
     var settings: () -> Void = {}
     #if targetEnvironment(simulator)
+    var compactGuideFixture = false
     var simulatedBadge: (String, String) -> String? = { _, _ in nil }
     #endif
 
@@ -91,9 +92,12 @@ struct MijiaView: View {
     @State private var movedOff = false
     @AccessibilityFocusState private var focusedRow: String?
     @AccessibilityFocusState private var focusQuestion: Bool
+    @AccessibilityFocusState private var focusMenu: Bool
+    @AccessibilityFocusState private var focusGuide: Bool
+    @State private var guideHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Panel { case houses, menu, save, logout }
+    private enum Panel { case houses, menu, guide, save, logout }
     private var state: MijiaControl.State { screen.state }
     private var commands: MijiaCommands { screen.control.commands }
     private var selectedControls: MijiaCommands.Device? {
@@ -109,6 +113,23 @@ struct MijiaView: View {
     private var noHomes: Bool { state.page == .home && state.homesResolved && state.homes.isEmpty }
 
     var body: some View {
+        #if targetEnvironment(simulator)
+        if screen.compactGuideFixture {
+            // Constrain the actual view inside the simulator's safe area. No alternate UI.
+            GeometryReader { bounds in
+                let wide = bounds.size.width > bounds.size.height
+                let width = min(bounds.size.width,wide ? 568 : 320)
+                let height = min(bounds.size.height,wide ? 320 : 548)
+                content.frame(width:width,height:height).clipped()
+                    .position(x:bounds.size.width/2,y:bounds.size.height/2)
+            }
+        } else { content }
+        #else
+        content
+        #endif
+    }
+
+    private var content: some View {
         GeometryReader { canvas in
             let wide = canvas.size.width > canvas.size.height
             ZStack(alignment: .topLeading) {
@@ -429,6 +450,7 @@ struct MijiaView: View {
                 }
                 Button(action: { show(.menu) }) { Image(systemName: "ellipsis") }
                     .accessibilityLabel(MijiaCopy.more).buttonStyle(ToolbarButton())
+                    .accessibilityFocused($focusMenu)
             }.padding(.top, wide ? 9 : 0)
         }
         .padding(.leading, wide ? 5 : 14)
@@ -591,8 +613,8 @@ struct MijiaView: View {
         #else
         let status: String? = nil
         #endif
-        if status == nil && device.online != false && state.page == .home,
-           let inventory = state.inventory, inventory.canIdentify(device) {
+        if status == nil && state.page == .home, let inventory = state.inventory,
+           inventory.canOpenControls(device) {
             let label = inventory.displayName(device)
             let d = device.confirmed ? commands.devices[device.id] : nil
             let badge = !device.confirmed ? MijiaCopy.unconfirmed : d?.badge
@@ -603,12 +625,12 @@ struct MijiaView: View {
                     cardHeight = 0
                     screen.control.beginReview(device.id)
                 } label: {
-                    Self.deviceRow(d?.present(device) ?? device, status: badge, label: label)
+                    Self.deviceRow(d?.present(device) ?? device, status: badge, label: label, detail:d?.rowDetail, dim:d?.heaterDimmed == true)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("mijia-device")
-                .accessibilityLabel(Text(label.full + (badge.map { "，" + $0 } ?? "")))
+                .accessibilityLabel(Text(label.full + ((badge ?? d?.rowDetail).map { "，" + $0 } ?? "")))
                 .accessibilityFocused($focusedRow, equals: device.id)
                 if let d, let p = d.quick, d.visible(p), !d.unknown, !d.offline, !d.slow, !d.denied.contains(p.line),
                    d.value(p) != nil, sideWidth == 0 {
@@ -617,7 +639,9 @@ struct MijiaView: View {
                 }
             }
         } else {
-            Self.deviceRow(device, status: status, label: state.inventory?.displayName(device))
+            let readOnly = device.online == true && !MijiaCatalog.hasControls(device)
+            let detail = readOnly ? device.powered.map { $0 ? "已开启" : "已关闭" } : nil
+            Self.deviceRow(device, status: status, label: state.inventory?.displayName(device),detail:detail)
                 .accessibilityFocused($focusedRow, equals: device.id)
         }
     }
@@ -630,7 +654,7 @@ struct MijiaView: View {
         .accessibilityElement(children: .ignore).accessibilityLabel(Text(label.full))
     }
 
-    static func deviceRow(_ device: MijiaDevice, status: String?, label: MijiaDeviceName? = nil) -> some View {
+    static func deviceRow(_ device: MijiaDevice, status: String?, label: MijiaDeviceName? = nil, detail:String? = nil, dim:Bool = false) -> some View {
         let offline = device.online == false
         return HStack(spacing: 10) {
             Group {
@@ -661,6 +685,10 @@ struct MijiaView: View {
                 statusBadge(MijiaCopy.unconfirmed, highlighted: true)
             } else if let status {
                 statusBadge(status)
+            } else if let detail, !offline {
+                Text(detail).font(.system(size:13,weight:.semibold))
+                    .foregroundStyle(Wood.muted).lineLimit(1).fixedSize()
+                    .opacity(dim ? 0.45 : 1)
             }
             if offline { statusBadge(MijiaCopy.offline) }
         }
@@ -722,7 +750,7 @@ struct MijiaView: View {
                        : (up ? row.minY - 6 - height : row.maxY + 6)
         let d = commands.devices[device.id]
         Self.deviceRow(d?.present(device) ?? device, status: device.confirmed ? d?.badge : MijiaCopy.unconfirmed,
-                       label: state.inventory?.displayName(device))
+                       label: state.inventory?.displayName(device), detail:d?.rowDetail, dim:d?.heaterDimmed == true)
             .frame(width: row.width, height: row.height)
             .background(Wood.accent.opacity(0.1)).background(Wood.surface)
             .position(x: row.midX, y: row.midY)
@@ -850,8 +878,10 @@ struct MijiaView: View {
 
     private func show(_ value: Panel?) {
         guard .now >= blockUntil else { return }
+        let leavingGuide = overlay == .guide && value == nil
         overlay = value
-        if value == .houses || value == nil { blockUntil = .now + .milliseconds(400) }
+        if leavingGuide { focusMenu = true }
+        if value == .guide || value == .houses || value == nil { blockUntil = .now + .milliseconds(400) }
     }
 
     @ViewBuilder private func panel(_ value: Panel, wide: Bool, canvas: GeometryProxy) -> some View {
@@ -899,6 +929,7 @@ struct MijiaView: View {
                 }
                 .disabled(state.networkUnavailable)
                 .opacity(state.networkUnavailable ? 0.45 : 1)
+                menuButton(MijiaCopy.guide) { show(.guide) }
                 menuButton(MijiaCopy.logout) {
                     if state.page == .cleanup { overlay = nil; cleanupDismissed = false }
                     else { overlay = .logout }
@@ -906,6 +937,38 @@ struct MijiaView: View {
             }.padding(8).frame(width: 196).modifier(WoodPlate(soft: .panel))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, wide ? 5 : 12).padding(.top, (wide ? 14 : 12) + 52)
+        case .guide:
+            VStack(spacing:8) {
+                HStack {
+                    Text(MijiaCopy.guide).font(.system(size:16,weight:.bold)).accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($focusGuide)
+                    Spacer()
+                    Button { show(nil) } label: {
+                        Text(MijiaCopy.close).font(.system(size:15,weight:.bold))
+                            .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("mijia-guide-close")
+                }
+                MijiaScroll(vertical:true,card:true) {
+                    VStack(alignment:.leading,spacing:14) {
+                        ForEach(MijiaCopy.guideSections.indices,id:\.self) { i in
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(MijiaCopy.guideSections[i].0).font(.system(size:15,weight:.bold))
+                                    .accessibilityAddTraits(.isHeader)
+                                Text(MijiaCopy.guideSections[i].1).font(.system(size:15))
+                                    .fixedSize(horizontal:false,vertical:true)
+                            }
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,12)
+                        .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { guideHeight = $0 }
+                }.frame(maxHeight:guideHeight > 0 ? guideHeight : .infinity)
+                .accessibilityIdentifier("mijia-guide-body")
+            }
+            .padding(16).frame(maxWidth:420,maxHeight:min(560,guideHeight > 0 ? guideHeight + 84 : 560))
+            .modifier(WoodPlate(soft:.panel)).onAppear { focusGuide = true }
+            .accessibilityElement(children:.contain).accessibilityAddTraits(.isModal)
+            .padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
+            .accessibilityAction(.escape) { show(nil) }
         case .save:
             dialog(MijiaCopy.confirmSave, secondary: MijiaCopy.cancel, primary: MijiaCopy.save,
                 onSecondary: { overlay = nil }, onPrimary: { overlay = nil; screen.save() })
@@ -1189,7 +1252,7 @@ private struct PropertySwitch: View {
         let commands = screen.control.commands
         let on = device.value(property) == 1
         let target: Double = on ? 0 : 1
-        let enabled = device.value(property) != nil && commands.available(device,property,target)
+        let enabled = device.value(property) != nil && commands.selectable(device,property,target)
         let acknowledged = device.display[property.line] != nil && device.quietUntil[property.line] != nil
         Button {
             guard .now >= blockedUntil else { return }
@@ -1221,37 +1284,15 @@ private struct PropertyFields: View {
     let blockedUntil: ContinuousClock.Instant
 
     private func level(_ p: MijiaProperty) -> Int {
-        switch p.line {
-        case 1152,1153,1162,1163,1235,1260,1285,1315,1316,1360: return 0
-        case 1173...1175,1180,1189,1192...1200,1262,1273,1294,1295: return 2
-        case 1178: return 2
-        case 1164...1172,1231,1236,1261,1286,1301,1304,1317,1318,1359,1362...1364: return 1
-        default:
-            if p.isPlugPower || [169,180,192,235,249,1006].contains(p.line) { return 0 }
-            return p.service == 2 || p.wall ? 0 : 1
-        }
+        if p.line == 387 && !device.presented.contains(where:{ [394,397,400].contains($0.line) }) { return 0 }
+        if MijiaCard.front.contains(p.line) { return 0 }
+        return MijiaCard.more.contains(p.line) ? 1 : 2
     }
     private func group(_ p: MijiaProperty) -> String? {
-        switch p.line {
-        case 1180,1189: return "睡眠"
-        case 1192,1193: return "喜好"
-        case 1194,1195: return "冷热"
-        case 1178,1196: return "风"
-        case 1173,1174,1175,1197...1200: return "声音和灯"
-        case 1262,1273,1294,1295: return "音箱"
-        default: return nil
-        }
+        MijiaCard.advanced.first { $0.1.contains(p.line) }?.0
     }
-    // M79's relative shortcuts are represented by the existing absolute sliders.
     private var all: [MijiaProperty] {
-        let order = [1163,1162,1170,1171,1172,1169,1164,1165,1166,1167,1168,
-                     1180,1189,1192,1193,1194,1195,1178,1196,1173,1197,1198,1199,1200,1174,1175,
-                     1236,1231,1273,1262,1295,1294,1304,1301]
-        return device.fields.filter {
-            device.visible($0) && $0 != device.header && ![1320,1321,1322].contains($0.line) && device.name($0) != nil
-        }.sorted {
-            (order.firstIndex(of:$0.line) ?? $0.line) < (order.firstIndex(of:$1.line) ?? $1.line)
-        }
+        device.presented.filter { $0 != device.header && !$0.isRing && !$0.isTime }
     }
     var body: some View {
         let regular = all.filter { level($0) == 1 }
@@ -1266,7 +1307,7 @@ private struct PropertyFields: View {
                     } label: {
                         HStack { Text("更多"); Spacer(); Image(systemName:more ? "chevron.up" : "chevron.down") }
                             .frame(minHeight:44).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).accessibilityIdentifier("mijia-more-controls")
                 }
             }
             if side || (!wide && more) {
@@ -1291,11 +1332,55 @@ private struct PropertyFields: View {
 
     private func rows(_ properties: [MijiaProperty]) -> some View {
         ForEach(properties) { p in
-            if let title = group(p), properties.first(where:{ group($0) == title })?.id == p.id {
+            if let title = group(p), properties.first(where:{ group($0) == title })?.id == p.id,
+               !(side && title == "音箱" && Set(properties.compactMap(group)).count == 1) {
                 Text(title).font(.system(size:15.5,weight:.bold)).padding(.top,8)
             }
-            PropertyField(screen:screen,device:device,property:p,blockedUntil:blockedUntil)
-                .id("\(device.target.grant)-\(device.target.epoch)-\(p.line)")
+            if let strip = MijiaCard.strips.first(where:{ $0.contains(p.line) }) {
+                let members = properties.filter { strip.contains($0.line) }
+                if members.first == p {
+                    HStack(spacing:4) {
+                        ForEach(members) { item in
+                            PropertyField(screen:screen,device:device,property:item,blockedUntil:blockedUntil)
+                        }
+                    }
+                }
+            } else {
+                PropertyField(screen:screen,device:device,property:p,blockedUntil:blockedUntil)
+                    .id("\(device.target.grant)-\(device.target.epoch)-\(p.line)")
+            }
+        }
+    }
+}
+
+private struct PeriodEditor: View {
+    @ObservedObject var screen: MijiaScreen
+    let device: MijiaCommands.Device
+    let property: MijiaProperty
+    let initial: MijiaPeriod
+    @State private var start: Date?
+    @State private var end: Date?
+    private var calendar: Calendar {
+        var result = Calendar(identifier:.gregorian)
+        result.timeZone = TimeZone(secondsFromGMT:0)!
+        return result
+    }
+    private func date(_ value:Int) -> Date { Date(timeIntervalSince1970:Double(value * 60)) }
+    private func minutes(_ date:Date) -> Int { calendar.component(.hour,from:date)*60 + calendar.component(.minute,from:date) }
+    var body: some View {
+        let from = start ?? date(initial.start)
+        let to = end ?? date(initial.end)
+        VStack {
+            HStack(spacing:2) {
+                DatePicker("开始时间",selection:Binding(get:{ from },set:{ start = $0 }),displayedComponents:.hourAndMinute)
+                Text("到")
+                DatePicker("结束时间",selection:Binding(get:{ to },set:{ end = $0 }),displayedComponents:.hourAndMinute)
+            }.labelsHidden().environment(\.timeZone,calendar.timeZone).environment(\.locale,Locale(identifier:"zh_CN"))
+            if let value = MijiaPeriod(start:minutes(from),end:minutes(to)) {
+                Button("保存") { screen.control.commands.requestValue(device,property,value.packed) }
+                    .buttonStyle(WoodButton(fullWidth:true))
+                    .disabled(value == initial || !screen.control.commands.selectable(device,property,value.packed))
+            }
         }
     }
 }
@@ -1306,18 +1391,36 @@ private struct PropertyField: View {
     let property: MijiaProperty
     let blockedUntil: ContinuousClock.Instant
     @State private var preview: Double?
+    @State private var expanded = false
+    private var detail: MijiaProperty? {
+        if [455,490,1301].contains(property.line) { return device.presented.first(where: \.isRing) }
+        if [465,499,531,1304].contains(property.line) { return device.presented.first(where: \.isTime) }
+        return nil
+    }
+    private var deviceLabel: String {
+        guard let list = screen.state.inventory,
+              let row = list.devices.first(where:{ $0.id == device.target.identity.did }) else { return MijiaCopy.device }
+        return list.displayName(row).full
+    }
     private var commands: MijiaCommands { screen.control.commands }
     private var name: String { device.name(property) ?? property.label }
 
     private func button(_ text: String, value: Double, selected: Bool = false) -> some View {
-        let enabled = commands.available(device,property,value)
+        let enabled = commands.selectable(device,property,value)
         let emergency = property.isHeaterPower && value == 0
         return Button {
             guard emergency || .now >= blockedUntil else { return }
             if property.isSwitch { commands.tapSwitch(device,property,value) }
-            else { commands.requestValue(device,property,value) }
+            else { commands.tapButton(device,property,value) }
         } label: {
-            Text(text).font(.system(size:12.5,weight:.semibold))
+            let icon = ["播放":"play.fill","暂停":"pause.fill","上一首":"backward.end.fill",
+                        "下一首":"forward.end.fill","上":"arrowtriangle.up.fill","下":"arrowtriangle.down.fill",
+                        "左":"arrowtriangle.left.fill","右":"arrowtriangle.right.fill"][text]
+            Group {
+                if let icon, property.feedback == .media || property.feedback == .remote {
+                    Image(systemName:icon).accessibilityLabel(Text(text))
+                } else { Text(text) }
+            }.font(.system(size:12.5,weight:.semibold))
                 .foregroundStyle(selected ? Wood.onAccent : Wood.ink)
                 .frame(maxWidth:.infinity,minHeight:44)
                 .background(selected ? Wood.accent : Wood.sunken,in:RoundedRectangle(cornerRadius:4))
@@ -1332,22 +1435,46 @@ private struct PropertyField: View {
         let current = preview ?? device.value(p)
         if device.denied.contains(p.line) {
             HStack { Text(name); Spacer(); Text("无权限") }.frame(minHeight:44)
+        } else if p.isHeaterPower || p.line == 1122 {
+            if p.isHeaterPower, let temp = device.field(1152), let target = device.value(temp) {
+                Text(temp.display(target)).font(.system(size:23,weight:.bold)).monospacedDigit()
+                    .frame(maxWidth:.infinity,minHeight:44).opacity(device.heaterDimmed ? 0.45 : 1)
+            }
+            Button {
+                commands.tapSwitch(device,p,0)
+            } label: {
+                Text("关闭"+deviceLabel).lineLimit(1).frame(maxWidth:.infinity)
+            }.buttonStyle(WoodButton(fullWidth:true))
+                .disabled(!commands.selectable(device,p,0))
+                .accessibilityLabel(Text("关闭"+deviceLabel))
+        } else if p.isPulse {
+            button(name,value:p.values?.first.map(Double.init) ?? 0)
+                .frame(maxWidth:[1245,1246].contains(p.line) ? 64 : .infinity)
+                .frame(maxWidth:.infinity)
         } else if p.isSwitch && p.readable {
             HStack {
-                Text(name)
+                if let secondary = detail, let reading = device.value(secondary) {
+                    let text = secondary.isRing ? "铃声" + secondary.display(reading) : secondary.display(reading)
+                    Button { expanded.toggle() } label: {
+                        VStack(alignment:.leading) { Text(name); Text(text).foregroundStyle(Wood.muted) }
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                } else { Text(name) }
                 Spacer()
                 PropertySwitch(screen:screen,device:device,property:p,label:name,blockedUntil:blockedUntil)
             }
-        } else if p.isSwitch {
-            if !p.isPower { Text(name) }
-            HStack(spacing:4) {
-                button("开启",value:1)
-                button("关闭",value:0)
+            if expanded, let secondary = detail, let reading = device.value(secondary) {
+                if secondary.isRing {
+                    PropertyField(screen:screen,device:device,property:secondary,blockedUntil:blockedUntil)
+                } else if let period = MijiaPeriod(packed:reading) {
+                    PeriodEditor(screen:screen,device:device,property:secondary,initial:period)
+                        .id(reading)
+                }
             }
-            if p.isHeaterPower && device.confirmedOffFailure { Text("没成功") }
-            if p.isHeaterPower && device.observedOn { Text("开着") }
+        } else if [811,1021,1102,1373].contains(p.line) {
+            discrete(p,current)
         } else if p.values != nil {
-            let compact = [1162,1316,1360].contains(p.line)
+            let compact = p.movement || [1162,1316,1360].contains(p.line)
             if !compact { Text(name).foregroundStyle(Wood.muted) }
             let columns = compact ? p.choices.count : min(3,p.choices.count)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:columns),spacing:4) {
@@ -1360,10 +1487,30 @@ private struct PropertyField: View {
         }
     }
 
+    @ViewBuilder private func discrete(_ p:MijiaProperty, _ current:Double?) -> some View {
+        let domain = p.line == 811 ? [10,15,20] : p.line == 1102 ? [0,1] : p.line == 1373 ? [1,2,3,4] : p.choices
+        if p.line == 1021 {
+            HStack {
+                Text(name)
+                Spacer()
+                step(-1,value:current)
+                Text(current.map(p.display) ?? "").monospacedDigit()
+                step(1,value:current)
+            }.disabled(device.field(1015).flatMap { device.value($0) } != 2 || current == nil)
+        } else {
+            Text(name)
+            HStack(spacing:4) {
+                ForEach(domain,id:\.self) { code in
+                    button(p.display(Double(code)),value:Double(code),selected:current == Double(code))
+                }
+            }
+        }
+    }
+
     private func numberControl(_ p: MijiaProperty, _ value: Double?) -> some View {
-        let big = p.unit == "celsius"
+        let big = p.unit == "celsius" || p.isRing
         let enabled = (!p.readable || value != nil) &&
-            (commands.available(device,p,p.minimum) || commands.available(device,p,p.maximum))
+            (commands.selectable(device,p,p.minimum) || commands.selectable(device,p,p.maximum))
         return VStack(spacing:2) {
             if !big {
                 HStack {
@@ -1380,7 +1527,7 @@ private struct PropertyField: View {
                 } else if let value, p.maximum > p.minimum {
                     Slider(value:Binding(get:{ preview ?? value },set:{ next in
                         preview = next
-                    }), in:p.minimum...p.maximum,step:p.step) { editing in
+                    }), in:p.minimum...p.maximum,step:p.controlStep) { editing in
                         if !editing, let chosen = preview {
                             preview = nil
                             guard .now >= blockedUntil else { return }
@@ -1389,7 +1536,7 @@ private struct PropertyField: View {
                         }
                     }.tint(Wood.accent).accessibilityLabel(Text(name))
                     .accessibilityAdjustableAction { direction in
-                        let next = value + (direction == .increment ? p.step : -p.step)
+                        let next = p.next(from:value,direction:direction == .increment ? 1 : -1)
                         guard .now >= blockedUntil, p.accepts(next) else { return }
                         if p.readable { commands.stage(device,p,next) } else { preview = next }
                     }
@@ -1411,7 +1558,7 @@ private struct PropertyField: View {
     }
     private func step(_ delta: Double, value: Double?) -> some View {
         let p = property
-        let next = value.map { $0 + delta * p.step } ?? p.minimum
+        let next = value.map { p.next(from:$0,direction:delta) } ?? p.minimum
         return Button {
             guard .now >= blockedUntil else { return }
             if p.readable { commands.stage(device,p,next) } else { preview = next }
@@ -1419,7 +1566,7 @@ private struct PropertyField: View {
             Text(delta < 0 ? "−" : "+").frame(width:44,height:44)
                 .background(Wood.sunken,in:RoundedRectangle(cornerRadius:4)).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!p.accepts(next) || (value == nil && delta < 0))
+        .buttonStyle(.plain).disabled(!commands.selectable(device,p,next) || (value == nil && delta < 0))
         .accessibilityLabel(Text((delta < 0 ? "降低" : "升高") + name))
     }
 }
@@ -1440,10 +1587,18 @@ private extension MijiaView {
                     Button(answer.yes) { if .now >= blockUntil { commands.answer(d,id:record.id,yes:true) } }
                         .buttonStyle(WoodButton(fullWidth:true))
                 }
-                if let power = d.fields.first(where:{ $0.canStopUnknown }),
+                if let stop = d.stopButton, commands.selectable(d,stop,0) {
+                    let caption = ([993,1100].contains(stop.line) ? "暂停" : "停止") + label.full
+                    Button(caption) { commands.tapButton(d,stop,0) }
+                        .buttonStyle(WoodButton(fullWidth:true)).lineLimit(1).accessibilityLabel(Text(caption))
+                } else if let power = d.fields.first(where:{ $0.canStopUnknown }),
                    d.visible(power), !(p.isPower && value == 0), commands.available(d,power,0) {
-                    Button("关闭" + label.full) { commands.requestValue(d,power,0) }
+                    Button("关闭" + label.full) { commands.tapSwitch(d,power,0) }
                         .buttonStyle(WoodButton(fullWidth:true)).lineLimit(1).accessibilityLabel(Text("关闭" + label.full))
+                }
+                if let tv = d.field(1232), p.line != 1232, commands.selectable(d,tv,0) {
+                    Button("关闭" + label.full) { commands.tapButton(d,tv,0) }
+                        .buttonStyle(WoodButton(fullWidth:true)).lineLimit(1)
                 }
                 if record.closeFailed { Text("没成功") }
             }.padding(10)
@@ -1467,7 +1622,7 @@ private extension MijiaView {
                     if .now >= blockUntil { commands.cancelPrompt() }
                 }.buttonStyle(WoodButton(fullWidth:true))
                 if proof.risk == .hold {
-                    Text("按住执行").font(.system(size:15,weight:.bold)).foregroundStyle(Wood.onAccent)
+                    Text(p.confirmationButton(proof.value,hold:true)).font(.system(size:15,weight:.bold)).foregroundStyle(Wood.onAccent)
                         .frame(maxWidth:.infinity,minHeight:44)
                         .modifier(WoodPlate(fill:Wood.accent,radius:4,step:0))
                         .contentShape(Rectangle())
@@ -1495,7 +1650,7 @@ private extension MijiaView {
                         .onDisappear { hold?.cancel(); commands.cancelHold() }
                         .accessibilityAddTraits(.isButton)
                 } else {
-                    Button(p.isSwitch ? (proof.value == 1 ? "开启" : "关闭") : "确定") {
+                    Button(p.confirmationButton(proof.value,hold:false)) {
                         if .now >= blockUntil { commands.authorize(proof) }
                     }.buttonStyle(WoodButton(primary:true,fullWidth:true))
                 }

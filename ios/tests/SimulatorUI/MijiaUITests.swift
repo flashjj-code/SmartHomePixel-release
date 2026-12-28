@@ -153,7 +153,7 @@ final class MijiaUITests: XCTestCase {
     }
 
     @MainActor private func saveScreenshot(_ name: String) {
-        let settle = name.hasSuffix("-landscape") || name == "i1-extra-room-overflow" || name == "i1-scroll-rooms-end"
+        let settle = name.hasPrefix("i1-card-") || name.hasSuffix("-landscape") || name == "i1-extra-room-overflow" || name == "i1-scroll-rooms-end"
         let shot = settle ? settledLandscape() : XCUIScreen.main.screenshot()
         let image = XCTAttachment(screenshot: shot)
         image.name = name
@@ -296,6 +296,216 @@ final class MijiaUITests: XCTestCase {
                                        timeout:8), .completed)
         touch("关闭", in:app)
         XCTAssertEqual(app.buttons["mijia-switch-202"].firstMatch.value as? String, "关闭")
+    }
+
+    @MainActor func testApprovedGuideAndReadOnlyDevice() {
+        let app = launch(mode:"card-179")
+        signIn(app)
+        let row = device("示例只读插座",in:app)
+        XCTAssertTrue(row.waitForExistence(timeout:12))
+        XCTAssertFalse(app.buttons["mijia-switch-179"].exists)
+        XCTAssertFalse(app.buttons["mijia-device"].exists)
+        XCTAssertFalse(row.label.contains("未核对"))
+        row.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+        XCTAssertFalse(app.buttons["是这台"].exists)
+        for edge in ["portrait","landscape"] {
+            if edge == "landscape" { turnLandscape(app) }
+            touch("更多",in:app)
+            var bottom: CGFloat = 0
+            for title in ["拍房间","刷新设备","使用说明","退出登录"] {
+                let button = app.buttons[title].firstMatch
+                waitForHit(button)
+                XCTAssertTrue(button.isEnabled)
+                XCTAssertTrue(app.frame.contains(button.frame))
+                XCTAssertGreaterThanOrEqual(button.frame.minY,bottom)
+                bottom = button.frame.maxY
+            }
+            saveScreenshot("i1-card-menu-"+edge)
+            touch("使用说明",in:app)
+            XCTAssertTrue(app.staticTexts["首次核对"].waitForExistence(timeout:5))
+            XCTAssertEqual(app.staticTexts.matching(identifier:"使用说明").count,1)
+            saveScreenshot("i1-card-guide-"+edge)
+            let end = app.staticTexts["网关和路由器本身只能看，要操作请用米家。"]
+            let scroll = app.scrollViews.firstMatch
+            XCTAssertTrue(scroll.waitForExistence(timeout:5))
+            for _ in 0..<5 where !end.isHittable { scroll.swipeUp() }
+            waitForHit(end)
+            XCTAssertTrue(app.frame.contains(end.frame))
+            saveScreenshot("i1-card-guide-end-"+edge)
+            touch("mijia-guide-close",in:app)
+            XCTAssertTrue(row.waitForExistence(timeout:5))
+            XCTAssertFalse(app.staticTexts["首次核对"].exists)
+        }
+        for (mode,label) in [("empty","没有房子"),("review-retry","刷新设备"),("guide-offline","网络未连接"),("review-expired","登录过期")] {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+            app.launchEnvironment["SMARTHOME_I1_MODE"] = mode
+            app.launch()
+            let marker = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@",label)).firstMatch
+            XCTAssertTrue(marker.waitForExistence(timeout:12),mode)
+            touch("更多",in:app)
+            touch("使用说明",in:app)
+            XCTAssertTrue(app.staticTexts["首次核对"].waitForExistence(timeout:6))
+            touch("mijia-guide-close",in:app)
+            XCTAssertTrue(marker.waitForExistence(timeout:6))
+        }
+        app.terminate()
+        app.launchEnvironment["SMARTHOME_I1_MODE"] = "guide-narrow"
+        app.launch()
+        for edge in ["portrait","landscape"] {
+            if edge == "landscape" { turnLandscape(app) }
+            let last = device("示例只读插座22",in:app)
+            XCTAssertTrue(last.waitForExistence(timeout:12))
+            let scroll = app.scrollViews.firstMatch
+            for _ in 0..<10 where !last.isHittable { scroll.swipeUp() }
+            waitForHit(last)
+            _ = settledLandscape()
+            let frame = last.frame
+            for backdrop in [false,true] {
+                touch("更多",in:app)
+                var bottom:CGFloat = 0
+                for title in ["拍房间","刷新设备","使用说明","退出登录"] {
+                    let item = app.buttons[title].firstMatch
+                    waitForHit(item)
+                    XCTAssertTrue(item.isEnabled)
+                    XCTAssertTrue(app.frame.contains(item.frame))
+                    XCTAssertGreaterThanOrEqual(item.frame.minY,bottom)
+                    XCTAssertGreaterThanOrEqual(item.frame.height,44)
+                    bottom = item.frame.maxY
+                }
+                if !backdrop { saveScreenshot("i1-card-small-menu-"+edge) }
+                touch("使用说明",in:app)
+                let close = app.buttons["mijia-guide-close"]
+                waitForHit(close)
+                let end = app.staticTexts["网关和路由器本身只能看，要操作请用米家。"]
+                for _ in 0..<6 where !end.isHittable { app.scrollViews.firstMatch.swipeUp() }
+                waitForHit(end)
+                XCTAssertTrue(close.isHittable)
+                XCTAssertLessThan(close.frame.maxY,end.frame.minY)
+                if backdrop {
+                    let pad:CGFloat = edge == "portrait" ? 320 : 568
+                    app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+                        .withOffset(CGVector(dx:8-pad/2,dy:0)).tap()
+                } else {
+                    saveScreenshot("i1-card-small-guide-end-"+edge)
+                    touch("mijia-guide-close",in:app)
+                }
+                XCTAssertTrue(last.waitForExistence(timeout:6))
+                XCTAssertEqual(last.frame.minY,frame.minY,accuracy:1)
+                XCTAssertFalse(app.staticTexts["首次核对"].exists)
+            }
+        }
+    }
+
+    @MainActor func testGatewayChildrenWithoutChannel() {
+        let app = launch(mode:"gateway-hub-lamp")
+        signIn(app)
+        for hub in ["hub","lumi"] {
+            for (kind,label,line) in [("lamp","示例灯",1314),("wall","示例墙壁开关",644),
+                                     ("curtain","示例窗帘",945),("plug","示例插座",190)] {
+                if hub != "hub" || kind != "lamp" {
+                    app.terminate()
+                    app.launchEnvironment["SMARTHOME_I1_MODE"] = "gateway-\(hub)-\(kind)"
+                    app.launch()
+                }
+                let row = app.buttons["mijia-device"].firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout:12))
+                XCTAssertEqual(app.buttons.matching(identifier:"mijia-device").count,1)
+                XCTAssertTrue(row.label.contains(label) && row.label.contains("未核对"))
+                XCTAssertFalse(device("示例网关",in:app).label.contains("未核对"))
+                touch("mijia-device",in:app)
+                XCTAssertTrue(app.staticTexts["是「\(label)」吗？"].waitForExistence(timeout:6))
+                XCTAssertTrue(app.buttons["示例客厅"].isSelected)
+                touch("是这台",in:app)
+                XCTAssertTrue(app.buttons[label].waitForExistence(timeout:6))
+                if line == 945 {
+                    touch("打开",in:app)
+                    XCTAssertTrue(app.staticTexts["已发送"].waitForExistence(timeout:6))
+                } else {
+                    let power = app.buttons["mijia-switch-\(line)"].firstMatch
+                    let ready = XCTNSPredicateExpectation(predicate:NSPredicate(
+                        format:"enabled == true AND hittable == true AND value == %@", "开启"),object:power)
+                    XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:8),.completed)
+                    power.tap()
+                    let off = XCTNSPredicateExpectation(predicate:NSPredicate(
+                        format:"enabled == true AND value == %@", "关闭"),object:power)
+                    XCTAssertEqual(XCTWaiter.wait(for:[off],timeout:8),.completed)
+                }
+            }
+        }
+    }
+
+    @MainActor func testApprovedControlCards() {
+        let cards = [(1314,"灯","lamp"), (168,"插座","plug"), (394,"墙壁开关","wall"),
+                     (1161,"空调","ac"), (1360,"净化器","purifier"), (1285,"音箱","speaker"),
+                     (1232,"电视","tv"), (945,"窗帘","curtain"), (1099,"洗衣机","washer"),
+                     (1153,"热水器","heater"), (1383,"风扇","fan")]
+        let app = launch(mode:"card-1314")
+        signIn(app)
+        for (line,kind,slug) in cards {
+            if line != 1314 {
+                app.terminate()
+                XCUIDevice.shared.orientation = .portrait
+                app.launchEnvironment["SMARTHOME_I1_MODE"] = "card-\(line)"
+                app.launch()
+            }
+            let name = line == 1153 ? kind : "示例"+kind
+            XCTAssertTrue(device(name,in:app).waitForExistence(timeout:12))
+            touch("mijia-device",in:app)
+            XCTAssertTrue(app.staticTexts["是「\(name)」吗？"].waitForExistence(timeout:6))
+            touch("是这台",in:app)
+            XCTAssertTrue(app.buttons[name].waitForExistence(timeout:6))
+            if line == 1153 {
+                XCTAssertTrue(app.buttons["关闭热水器"].waitForExistence(timeout:6))
+                XCTAssertFalse(app.buttons["开启"].exists)
+                XCTAssertFalse(app.buttons["升高温度"].exists)
+                XCTAssertFalse(app.buttons["降低温度"].exists)
+                XCTAssertTrue(app.staticTexts["45°C"].firstMatch.waitForExistence(timeout:6))
+            }
+            if line == 1232 { XCTAssertFalse(app.buttons["开机"].exists) }
+            if line == 1285 {
+                XCTAssertFalse(app.buttons["快进10秒"].exists)
+                let play = app.buttons["播放"].firstMatch
+                let playable = XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true AND hittable == true"),object:play)
+                XCTAssertEqual(XCTWaiter.wait(for:[playable],timeout:8),.completed)
+                touch("播放",in:app)
+                XCTAssertFalse(app.staticTexts["没成功"].exists)
+            }
+            if line == 168 {
+                XCTAssertFalse(app.buttons["mijia-switch-167"].exists)
+                touch("mijia-switch-168",in:app)
+                XCTAssertTrue(app.staticTexts["关闭 USB 供电？"].waitForExistence(timeout:5))
+                touch("取消",in:app)
+                XCTAssertTrue(app.buttons["mijia-switch-168"].waitForExistence(timeout:5))
+            }
+            saveScreenshot("i1-card-"+slug+"-portrait")
+            if line == 1285 {
+                touch("mijia-more-controls",in:app)
+                let b = ["播放音乐","播放电台","单曲循环","结束播放"].map { app.buttons[$0].firstMatch }
+                for item in b { XCTAssertTrue(item.waitForExistence(timeout:5)) }
+                XCTAssertEqual(b[0].frame.minY,b[1].frame.minY,accuracy:1)
+                XCTAssertEqual(b[2].frame.minY,b[3].frame.minY,accuracy:1)
+                XCTAssertLessThan(b[0].frame.minY,b[2].frame.minY)
+                XCTAssertFalse(app.buttons["快进10秒"].exists)
+                XCTAssertFalse(app.buttons["快退10秒"].exists)
+                saveScreenshot("i1-card-speaker-more-portrait")
+                touch("mijia-more-controls",in:app)
+            }
+            turnLandscape(app)
+            XCTAssertTrue(app.buttons[name].exists)
+            saveScreenshot("i1-card-"+slug+"-landscape")
+            if line == 1285 {
+                touch("mijia-more-controls",in:app)
+                waitForHit(app.buttons["播放音乐"].firstMatch)
+                XCTAssertEqual(app.buttons["播放音乐"].frame.minY,app.buttons["播放电台"].frame.minY,accuracy:1)
+                saveScreenshot("i1-card-speaker-more-landscape")
+                touch("不常用",in:app)
+                XCTAssertFalse(app.staticTexts["说话"].exists)
+                XCTAssertFalse(app.staticTexts["音箱"].exists)
+                XCTAssertTrue(app.buttons["唤醒"].waitForExistence(timeout:6))
+                saveScreenshot("i1-card-speaker-advanced-landscape")
+            }
+        }
     }
 
     @MainActor func testSupplementalViews() {

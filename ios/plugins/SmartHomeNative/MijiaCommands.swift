@@ -22,13 +22,16 @@ struct MijiaCommandTarget: Equatable {
     // A split record is not an alias for every key on its parent. Without
     // a proven mapping use only the authoritative parent for duplicate controls.
     var splitReadOnly: Bool {
-        identity.parent != nil && (identity.parentModel == identity.model ||
-            identity.model == "zimi.switch.dhkg05" || identity.model == "xiaomi.controller.86v1")
+        Self.splitReadOnly(model:identity.model, parentModel:identity.parentModel)
+    }
+    static func splitReadOnly(model: String, parentModel: String?) -> Bool {
+        parentModel != nil && (parentModel == model || model == "zimi.switch.dhkg05" ||
+            model == "xiaomi.controller.86v1")
     }
     func permits(_ property: MijiaProperty, _ value: Double) -> Bool {
         !splitReadOnly && identity.model == property.model && property.specs.contains(spec) &&
             MijiaDevicePolicy.permits(model:identity.model,key:property.key) &&
-            property.permitsDeviceWrite(value)
+            property.allowsControl(value) && property.permitsDeviceWrite(value)
     }
 }
 
@@ -46,10 +49,17 @@ struct MijiaCommandTarget: Equatable {
         self.value = value
         self.validate = validate
     }
+    var isAction: Bool { property.isAction }
     func consume(_ session: MijiaSession) throws -> JSON {
         guard target.permits(property,value) else { throw MijiaFailure.unsafe }
         return try encode(session)
     }
+    #if !os(iOS)
+    // Test the real consume() gate independently of UI and scheduler eligibility.
+    static func adversarial(_ target: MijiaCommandTarget, property: MijiaProperty, value: Double) -> MijiaDelivery {
+        MijiaDelivery(target,property,value) { _ in true }
+    }
+    #endif
     #if !os(iOS) || targetEnvironment(simulator)
     func consumeSynthetic(_ session: MijiaSession) throws -> JSON { try encode(session) }
     #endif
@@ -59,6 +69,11 @@ struct MijiaCommandTarget: Equatable {
         guard !Task.isCancelled, session["userId"] == target.identity.account,
               property.model == target.identity.model, property.specs.contains(target.spec),
               check?(session) == true else { throw MijiaFailure.unsafe }
+        if property.isAction {
+            guard property.canSendWithoutParameters, value == 0 else { throw MijiaFailure.unsafe }
+            let item: JSON = ["did":target.identity.did, "siid":property.service, "aiid":property.field]
+            return ["params":item]
+        }
         let item: JSON = ["did":target.identity.did, "siid":property.service,
                           "piid":property.field, "value":try property.wireValue(value)]
         return ["params":[item]]
@@ -117,6 +132,7 @@ struct MijiaPrompt: Identifiable, Equatable {
     @MainActor final class Device {
         let target: MijiaCommandTarget
         let fields: [MijiaProperty]
+        let controls: [MijiaProperty]
         let names: MijiaFeatureNames
         var readings = [Int:Reading]()
         // Optimistic paint and manual answers must not serve as measurements.
@@ -153,9 +169,10 @@ struct MijiaPrompt: Identifiable, Equatable {
         init(_ target: MijiaCommandTarget) {
             self.target = target
             fields = MijiaCatalog.fields(model: target.identity.model, spec: target.spec)
-            names = MijiaCatalog.names(fields)
+            controls = fields + MijiaCatalog.additional(model:target.identity.model, spec:target.spec)
+            names = MijiaCatalog.names(controls)
         }
-        func field(_ line: Int) -> MijiaProperty? { fields.first { $0.line == line } }
+        func field(_ line: Int) -> MijiaProperty? { controls.first { $0.line == line } }
         func name(_ p: MijiaProperty) -> String? { names[p.key] }
         func value(_ p: MijiaProperty) -> Double? {
             if draft?.line == p.line { return draft?.value }
@@ -167,10 +184,46 @@ struct MijiaPrompt: Identifiable, Equatable {
             return field(pending.temperatureOnly ? 1152 : pending.line)
         }
         func visible(_ field: MijiaProperty) -> Bool {
-            !target.splitReadOnly && MijiaDevicePolicy.permits(model:target.identity.model,key:field.key)
+            !target.splitReadOnly && field.offered && self.field(field.line) == field && name(field) != nil &&
+                MijiaDevicePolicy.permits(model:target.identity.model,key:field.key)
         }
-        var header: MijiaProperty? { fields.first { $0.isPower && $0.readable } }
-        var quick: MijiaProperty? { fields.first { $0.quick && !$0.wall } }
+        var allowsEditing: Bool { !presented.isEmpty }
+        var header: MijiaProperty? { fields.first { $0.isPower && $0.readable && $0.line != 1092 } }
+        var quick: MijiaProperty? { fields.first { $0.quick } }
+        var presented: [MijiaProperty] {
+            controls.filter(visible).sorted { (MijiaCard.rank[$0.line] ?? Int.max) < (MijiaCard.rank[$1.line] ?? Int.max) }
+        }
+        var rowDetail: String? {
+            if let volume = fields.first(where:{ [445,480,517,1260,1285,1235].contains($0.line) }) {
+                return value(volume).map { "音量 " + volume.display($0) }
+            }
+            if let p = field(1152) { return value(p).map(p.display) }
+            if let p = field(1092) { return value(p).map { $0 == 1 ? "已开启" : "已关闭" } }
+            if let p = field(1140) { return value(p).map(p.display) }
+            if let position { return "\(position)%" }
+            if let power = quick, let on = value(power) {
+                if on == 0 { return "已关闭" }
+                if let brightness = fields.first(where:{ [204,279,315,545,563,1315].contains($0.line) }) {
+                    return value(brightness).map(brightness.display)
+                }
+                if let mode = field(1360), let n = value(mode), mode.choices.contains(Int(n)) { return mode.display(n) }
+                if let line = power.modeLine, let mode = field(line), let m = value(mode),
+                   let temp = fields.first(where:{ $0.needsMode && !$0.isPower }), let t = value(temp) {
+                    return mode.display(m) + " " + temp.display(t)
+                }
+                return "已开启"
+            }
+            return nil
+        }
+        var position: Int?
+        var heaterDimmed: Bool { pending?.line == 1153 }
+        var stopButton: MijiaProperty? {
+            guard let pending, let current = unresolved else { return nil }
+            if current.line == 993 { return field(995) }
+            guard !current.isStop(pending.value) else { return nil }
+            if let stop = field(995) { return stop }
+            return presented.first { $0.isStop || $0.movement }
+        }
     }
 
     private(set) var devices = [String:Device]()
@@ -203,6 +256,7 @@ struct MijiaPrompt: Identifiable, Equatable {
     #if !os(iOS)
     var timeScale = 1.0
     var syntheticDeadline: ((Int) async -> Void)?
+    var syntheticRing: (() async -> Void)?
     #endif
     private func delay(_ milliseconds: Int) async throws {
         #if !os(iOS)
@@ -316,6 +370,9 @@ struct MijiaPrompt: Identifiable, Equatable {
                         if record.spec != target.spec || d.field(record.line)?.accepts(record.value) != true ||
                             (record.temperatureOnly && record.temperature == nil) { d.blocked = true }
                         d.confirmedOffFailure = record.closeFailed
+                        if !d.blocked, let p = d.field(record.line), p.feedback != .ask {
+                            finish(d)
+                        }
                     }
                 } catch { d.blocked = true }
             }
@@ -356,7 +413,7 @@ struct MijiaPrompt: Identifiable, Equatable {
         d.polling = true
         defer { reading.remove(slot); d.polling = false }
         let revision = d.revision
-        let fields = d.fields.filter {
+        let fields = d.controls.filter {
             $0.readable && !d.denied.contains($0.line) &&
             (d.quietUntil[$0.line].map { clock.now >= $0 } ?? true)
         }
@@ -371,10 +428,19 @@ struct MijiaPrompt: Identifiable, Equatable {
                   owner?.commandBackoff == false, running.count + reading.count <= 3,
                   !batch.contains(where:{ (d.readDue[$0.line] ?? started) > started }) else { return }
             var params: [JSON] = batch.map { ["did":d.target.identity.did, "siid":$0.service, "piid":$0.field] }
+            let positionKey: Int? = batch.contains { $0.line == 946 } ? 4 : nil
+            if let key = positionKey, batch.count < 30 {
+                params.append(["did":d.target.identity.did,"siid":2,"piid":key])
+            }
             if batch[0].isHeater { params.append(["did":d.target.identity.did,"siid":2,"piid":5]) }
             do {
                 let raw = try await transport.read(.properties, ["params":params,"datasource":2], session:session)
                 guard !Task.isCancelled, valid(d) != nil, d.revision == revision, let rows = raw as? [JSON] else { return }
+                if let key = positionKey {
+                    d.position = nil
+                    if let row = match(rows,d.target.identity.did,2,key), number(row["code"]) == 0,
+                       let n = number(row["value"]), (0...100).contains(n) { d.position = n }
+                }
                 let elapsed = started.duration(to:clock.now)
                 if elapsed >= .seconds(3) && batch.count > 1 { d.split.formUnion(batch.map(\.line)) }
                 if batch.first == batches.first?.first { d.offline = false }
@@ -476,9 +542,36 @@ struct MijiaPrompt: Identifiable, Equatable {
         return reading.value
     }
     func available(_ d: Device, _ p: MijiaProperty, _ value: Double) -> Bool {
-        guard devices[d.target.identity.did] === d, !d.offline, !d.blocked, !d.denied.contains(p.line),
+        admitted(d,p,value,allowUnknownMode:false)
+    }
+    // A missing mode never grants a direct write. Only the separate confirmation
+    // route may proceed and the mode is bound again when consent is consumed.
+    func selectable(_ d: Device, _ p: MijiaProperty, _ value: Double) -> Bool {
+        admitted(d,p,value,allowUnknownMode:true)
+    }
+    // Use identical prerequisites while rendering, when confirming, and when
+    // consuming the one-shot delivery. This never queues an implicit power-on.
+    private func prerequisites(_ d: Device, _ p: MijiaProperty, _ value: Double) -> Bool {
+        switch p.line {
+        case 810,811,812,815,816,818: return true
+        case 813: return fresh(d,812) == 1
+        case 817: return fresh(d,809) == 1
+        case 1021: guard fresh(d,1015) == 2 else { return false }
+        default: break
+        }
+        guard let power = d.fields.first(where:{ $0.isPower && $0.readable }),
+              power != p, !p.isStop(value), !power.isPlugPower, !power.wall else { return true }
+        return fresh(d,power.line) == 1
+    }
+
+    private func admitted(_ d: Device, _ p: MijiaProperty, _ value: Double, allowUnknownMode: Bool) -> Bool {
+        guard owner?.state.canBrowseRows == true, devices[d.target.identity.did] === d, !d.offline, !d.blocked, !d.denied.contains(p.line),
               p.accepts(value), d.field(p.line) == p, d.name(p) != nil,
               synthetic || d.target.permits(p,value), owner?.commandBackoff == false else { return false }
+        if d.unknown && p.line == 1232 { return d.unresolved?.line != 1232 }
+        if d.unknown && p.isStop(value), let m = d.pending {
+            return d.unresolved?.isStop(m.value) == false || (m.line == 993 && p.line == 995)
+        }
         if p.canStopUnknown && value == 0 && d.unknown, let m = d.pending {
             return m.line != p.line || m.value != 0 || m.temperatureOnly
         }
@@ -489,13 +582,13 @@ struct MijiaPrompt: Identifiable, Equatable {
         guard !locked(d) else { return false }
         if d.timeoutCount[p.line] != nil || (d.invalid[p.line] ?? 0) >= 2 { return false }
         if p.readable && fresh(d,p.line) == nil { return false }
-        if let mode = p.modeLine, !(p.isPower && value == 0), fresh(d,mode) == nil { return false }
-        if let power = d.fields.first(where: { $0.isPower && $0.readable }), power != p,
-           !p.isPlugPower && !power.isPlugPower && fresh(d,power.line) != 1 { return false }
-        return true
+        if let mode = p.modeLine, !(p.isPower && value == 0), fresh(d,mode) == nil {
+            guard allowUnknownMode, p.requirement(value,mode:nil,critical:false) == .confirm else { return false }
+        }
+        return prerequisites(d,p,value)
     }
     private func intent(_ d: Device, _ p: MijiaProperty, _ value: Double) -> MijiaPrompt? {
-        guard available(d,p,value), valid(d) != nil else { return nil }
+        guard selectable(d,p,value), valid(d) != nil else { return nil }
         let mode = p.modeLine.flatMap { fresh(d,$0) }
         let risk = p.requirement(value,mode:mode,critical:d.critical.contains(p.line))
         let current = fresh(d,p.line)
@@ -533,6 +626,13 @@ struct MijiaPrompt: Identifiable, Equatable {
         }
     }
 
+    func tapButton(_ d: Device, _ p: MijiaProperty, _ value: Double) {
+        guard intent(d,p,value) != nil else { return }
+        if let (grant,line,previous,when) = lastTap, grant == d.target.grant,
+           line == p.line, value == previous, when.duration(to:clock.now) < .milliseconds(400) { return }
+        lastTap = (d.target.grant,p.line,value,clock.now)
+        requestValue(d,p,value)
+    }
     func requestValue(_ d: Device, _ p: MijiaProperty, _ value: Double) {
         guard let request = intent(d,p,value) else { return }
         if flushDirectDraft(d,before:request) { return }
@@ -608,8 +708,7 @@ struct MijiaPrompt: Identifiable, Equatable {
                   !d.denied.contains(p.line), d.name(p) != nil, d.field(p.line) == p else { return false }
             if p.readable && self.fresh(d,p.line) != proof.original { return false }
             if let modeLine = p.modeLine, self.fresh(d,modeLine) != proof.mode { return false }
-            if let power = d.header, p != power, !power.isPlugPower, self.fresh(d,power.line) != 1 { return false }
-            return true
+            return self.prerequisites(d,p,value)
         }
         startRing(d,token)
         changed()
@@ -645,7 +744,12 @@ struct MijiaPrompt: Identifiable, Equatable {
     private func startRing(_ d: Device, _ id: UUID) {
         Task { [weak self,weak d] in
             guard let self else { return }
+            #if !os(iOS)
+            if let syntheticRing { await syntheticRing() }
+            else { do { try await delay(1000) } catch { return } }
+            #else
             do { try await delay(1000) } catch { return }
+            #endif
             guard let d, d.pending?.id == id, !d.unknown, valid(d) != nil else { return }
             d.slow = true
             announce(d,MijiaCopy.executing)
@@ -696,9 +800,11 @@ struct MijiaPrompt: Identifiable, Equatable {
                 d.settledClose = true
                 notify("已发送")
                 afterClose(d)
-            } else if !p.readable {
+            } else if !p.readable || p.isPulse {
                 finish(d)
-                notify("已发送")
+                if p.feedback == .remote || p.feedback == .media {
+                    announce(d,(d.name(p) ?? p.label) + "已发送")
+                } else { notify("已发送") }
             } else if p.needsMatch(record.value) {
                 verify(d,p,record,first:800)
             } else {
@@ -711,7 +817,10 @@ struct MijiaPrompt: Identifiable, Equatable {
             }
             if let next, d.pending == nil, unchanged(next,d) { launch(next,d) }
         case .accepted, .unknown:
-            if !p.readable || p.oneShot { markUnknown(d) }
+            if p.feedback != .ask {
+                finish(d)
+                if p.feedback != .remote { notify(MijiaCopy.unknown) }
+            } else if !p.readable || (p.oneShot && p.line != 1383) { markUnknown(d) }
             else { verify(d,p,record,first:1200) }
         }
         changed()
@@ -791,7 +900,7 @@ struct MijiaPrompt: Identifiable, Equatable {
                 guard d.revision == rev, valid(d) != nil else { return }
                 let value = await readBack(d,p,revision:rev)
                 guard d.revision == rev, valid(d) != nil else { return }
-                if let value, value == record.value && record.previous != nil && record.previous != record.value {
+                if let value, p.matches(value,target:record.value,previous:record.previous,elapsed:started.duration(to:clock.now)) {
                     d.display[p.line] = nil
                     d.quietUntil[p.line] = nil
                     d.readings[p.line] = Reading(value:value,when:clock.now)

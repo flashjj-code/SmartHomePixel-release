@@ -29,24 +29,26 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
     let values: [Int]?
     let names: [String]?
     let limits: [Double]?
+    let operation: MijiaOperation?
+    let inputIDs: [Int]?
 
     var id: Int { line }
-    var key: MijiaFeatureNames.Key { .property(service, field) }
+    var key: MijiaFeatureNames.Key { isAction ? .action(service,field) : .property(service, field) }
     var isSwitch: Bool { format == "bool" }
     var isPlugPower: Bool { [167,179,190,233,245,701,1004].contains(line) }
     var isHeater: Bool { model == "viomi.waterheater.u1" }
     var isHeaterPower: Bool { isHeater && service == 2 && field == 6 }
     var isAC: Bool { specs.first?.contains(":air-conditioner:") == true }
     var isPower: Bool {
-        isPlugPower || isHeaterPower || (isSwitch && service == 2 && field == 1 &&
+        isPlugPower || isHeaterPower || [644,957,809].contains(line) || (isSwitch && service == 2 && field == 1 &&
             ["空调","电热毯","灯","新风机","除湿机","洗衣机","加湿器","空气净化器","风扇","总开关"].contains(part))
     }
     var quick: Bool {
-        readable && (isPlugPower || isAC && isPower || isPower && ["灯","空气净化器"].contains(part) || wall)
+        readable && isPower && line != 1092
     }
     var wall: Bool { [394,397,400,644,655,659,671,674,957,973,976,979].contains(line) }
     var oneShot: Bool {
-        !readable || [217,258,259,260,371,587,921,948,1038,1383].contains(line)
+        isPulse || !readable || [217,258,259,260,371,587,921,948,1038,1383].contains(line)
     }
     var needsMode: Bool { [350,352,1059,1061,1161,1163,1340,1342].contains(line) }
     var modeLine: Int? {
@@ -59,6 +61,10 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
         }
     }
     var choices: [Int] {
+        if [351,1060,1341].contains(line) { return [1,2,4,3,0] }
+        if movement { return [1,0,2] }
+        if [203,281,317].contains(line) { return (values ?? []).filter { $0 != 0 } }
+        if line == 206 { return (values ?? []).filter { $0 != -1 } }
         if line == 1172 { return [0,2,7,3,8,4] }
         return (values ?? []).filter { line != 1360 || MijiaPurifierMode(rawValue:$0) != nil }
     }
@@ -70,6 +76,9 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
     var step: Double { limits?[2] ?? 1 }
     func accepts(_ value: Double, forWrite: Bool = true) -> Bool {
         guard value.isFinite else { return false }
+        if isAction { return canSendWithoutParameters && value == 0 }
+        if isTime { return MijiaPeriod(packed:value) != nil }
+        if operation == .blocked || operation == .mosquito || operation == .rgb { return false }
         if isSwitch { return value == 0 || value == 1 }
         if let values {
             guard let code = Int(exactly: value) else { return false }
@@ -81,7 +90,11 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
     }
 
     func decode(_ raw: Any?) -> Double? {
-        guard let number = raw as? NSNumber else { return nil }
+        if isTime {
+            guard let string = raw as? String else { return nil }
+            return MijiaPeriod(reading:string)?.packed
+        }
+        guard !isAction, let number = raw as? NSNumber else { return nil }
         let boolean = String(cString: number.objCType) == "c"
         if boolean != isSwitch { return nil }
         let value = number.doubleValue
@@ -89,7 +102,8 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
     }
 
     func wireValue(_ value: Double) throws -> Any {
-        guard accepts(value) else { throw MijiaFailure.invalid }
+        guard !isAction, accepts(value) else { throw MijiaFailure.invalid }
+        if isTime, let period = MijiaPeriod(packed:value) { return period.wire }
         if isSwitch { return value == 1 }
         if format == "float" { return value }
         guard let n = Int(exactly: value) else { throw MijiaFailure.invalid }
@@ -98,7 +112,22 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
 
     func display(_ value: Double) -> String {
         if isSwitch { return value == 1 ? "开启" : "关闭" }
+        if isTime, let period = MijiaPeriod(packed:value) { return period.display }
+        if [295,296,297,331,332,333].contains(line) { return String(format:"%.1f秒",value/1000) }
+        if line == 1383 { return value == 0 ? "关" : String(Int(ceil(value/60))) + " 分钟" }
+        if line == 1102 { return value == 1 ? "开" : "关" }
+        if line == 1373, let i = Int(exactly:value), (1...4).contains(i) { return ["一档","二档","三档","四档"][i-1] }
         if let values, let names, let i = values.firstIndex(where: { Double($0) == value }) {
+            if [395,398,401,645,656,660,672,675,958,974,977,980].contains(line) { return value == 1 ? "开" : "关" }
+            if line == 246 { return ["恢复原样","开","关"][i] }
+            if line == 505 { return ["自身音乐","外部声音"][i] }
+            if line == 582 { return ["恢复原样","开灯"][i] }
+            if line == 570 && i == 0 { return "单色" }
+            if line == 565 { return names[i].replacingOccurrences(of:"模式",with:"") }
+            if [1036,1139].contains(line) && i == 0 { return "关" }
+            if [1017,1345,1378].contains(line) && names[i].hasPrefix("档位"), let n = names[i].last?.wholeNumberValue, (1...5).contains(n) {
+                return ["一档","二档","三档","四档","五档"][n-1]
+            }
             return names[i]
         }
         let suffix = ["celsius":"°C","percentage":"%","kelvin":"K","minutes":"分钟",
@@ -107,15 +136,16 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
     }
 
     func needsMatch(_ value: Double) -> Bool {
-        (isPlugPower && value == 0) || ([388,454,489,523,1262,1294].contains(line) && value == 1)
+        line == 1383 || (isPlugPower && value == 0) || ([388,454,489,523,1262,1294].contains(line) && value == 1)
     }
 
     func requirement(_ value: Double, mode: Double?, critical: Bool) -> MijiaRisk {
         if isPlugPower { return .direct }
+        if [168,191,467,468,502,503,702].contains(line) { return .confirm }
         if wall { return critical ? .confirm : .direct }
         if [364,1014,1016,1041,1092,1122,1124,1153,1165,1343].contains(line) && value == 0 { return .direct }
         if line == 627 && value == 0 { return .direct }
-        if [351,1060,1162,1341].contains(line) { return display(value) == "制热" ? .confirm : .direct }
+        if [351,1060,1162,1341].contains(line) { return ["制热","自动"].contains(display(value)) ? .confirm : .direct }
         if needsMode {
             if isPower && value == 0 { return .direct }
             let nonHeating: [Double] = line == 1161 || line == 1163 ? [2,3,4] : [1,2,4]
@@ -141,12 +171,22 @@ struct MijiaProperty: Decodable, Identifiable, Equatable {
 enum MijiaCatalog {
     static let properties = (try? JSONDecoder().decode([MijiaProperty].self,
         from: Data(MijiaCatalogData.json.utf8))) ?? []
+    static let operations = (try? JSONDecoder().decode([MijiaProperty].self,
+        from: Data(MijiaOperationData.json.utf8))) ?? []
+    private static let extra = Dictionary(grouping: operations.filter(\.offered), by: \.model)
+    static func additional(model:String, spec:String) -> [MijiaProperty] {
+        extra[model]?.filter { $0.specs.contains(spec) } ?? []
+    }
     private static let indexed = Dictionary(grouping: properties, by: \.model)
     static func fields(model: String, spec: String) -> [MijiaProperty] {
         indexed[model]?.filter { $0.specs.contains(spec) } ?? []
     }
+    static func hasControls(_ row: MijiaDevice) -> Bool {
+        guard let model = row.model, let spec = row.specType, !row.controlRestricted else { return false }
+        return fields(model:model,spec:spec).contains(where:\.offered) || !additional(model:model,spec:spec).isEmpty
+    }
     static func names(_ fields: [MijiaProperty]) -> MijiaFeatureNames {
-        MijiaFeatureNames(fields.map { .init(key: $0.key, part: $0.part, name: $0.label) })
+        MijiaFeatureNames(fields.map { .init(key: $0.key, part: $0.part, name: $0.titleLabel) })
     }
 }
 
@@ -154,6 +194,20 @@ enum MijiaWriteResult: Equatable {
     case success, accepted, failed, denied, offline, unauthorized, limited, unknown
     static func parse(_ response: JSON, did: String, property: MijiaProperty) -> Self {
         guard let top = number(response["code"]) else { return .unknown }
+        if property.isAction {
+            // Only the no-input/no-output Cookie contract is verified. In particular,
+            // action code 1, a plist-style array or an absent echo is not a success.
+            guard property.canSendWithoutParameters else { return .unknown }
+            if top != 0 {
+                guard response["result"] == nil, top != 1 else { return .unknown }
+                return rejection(top,item:false)
+            }
+            guard let item = response["result"] as? JSON, (try? identifier(item["did"])) == did,
+                  number(item["siid"]) == property.service, number(item["aiid"]) == property.field,
+                  item["piid"] == nil, let code = number(item["code"]),
+                  item["out"] == nil || (item["out"] as? [Any])?.isEmpty == true else { return .unknown }
+            return code == 0 ? .success : rejection(code,item:true)
+        }
         let rows = response["result"] as? [JSON]
         var code: Int?
         if let rows, !rows.isEmpty {
@@ -185,16 +239,20 @@ enum MijiaWriteResult: Equatable {
 }
 extension MijiaProperty {
     func title(device: MijiaDeviceName, name: String, value: Double) -> String {
+        if let title = operationTitle(device,value:value) { return title }
+        if line == 1092 { return value == 1 ? "开启" + device.full + "？" : "关闭" + device.full + "？" }
         if isPower { return (value == 1 ? "开启" : "关闭") + device.full + "？" }
+        if [351,1060,1341].contains(line), display(value) == "自动" { return device.full + "切到自动？" }
         if isSwitch { return MijiaCopy.confirmFeature(device,name,enabled:value == 1) }
         if unit == "celsius" { return device.full + "调到 " + display(value) + "？" }
         if values != nil {
-            if isAC && display(value) == "制热" { return device.full + "切到制热？" }
+            if (isAC || [351,1060,1341].contains(line)) && display(value) == "制热" { return device.full + "切到制热？" }
             return MijiaCopy.confirmOption(device,name,value:display(value))
         }
         return device.full + name + "调到 " + display(value) + "？"
     }
     func question(device: MijiaDeviceName, name: String, value: Double) -> MijiaCopy.Question {
+        if let question = operationQuestion(device,value:value) { return question }
         let feature = name.count >= 6 ? "「" + name + "」" : name
         if isSwitch {
             let prefix = device.full + (isPower ? "" : feature)

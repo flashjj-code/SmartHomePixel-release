@@ -17,7 +17,7 @@ trap 'rm -rf "$build"' EXIT
 swift_sources=("$here/KeychainBridge.swift" "$here/BonjourBridge.swift" "$here/FrameRecorder.swift" "$here/RoomPlanBridge.swift" "$here/RoomScanOverlay.swift" "$here/QRScannerBridge.swift")
 swift_sources+=(
     "$here/MijiaWire.swift" "$here/MijiaCloud.swift" "$here/MijiaInventory.swift"
-    "$here/MijiaVault.swift" "$here/MijiaStorage.swift" "$here/MijiaConfirmation.swift" "$here/MijiaProperty.swift" "$here/MijiaCatalogData.swift" "$here/MijiaCommands.swift" "$here/MijiaControl.swift"
+    "$here/MijiaVault.swift" "$here/MijiaStorage.swift" "$here/MijiaConfirmation.swift" "$here/MijiaProperty.swift" "$here/MijiaCatalogData.swift" "$here/MijiaOperation.swift" "$here/MijiaOperationData.swift" "$here/MijiaCommands.swift" "$here/MijiaControl.swift"
     "$here/MijiaSimulator.swift" "$here/MijiaCopy.swift" "$here/MijiaView.swift" "$here/MijiaControlBridge.swift"
 )
 

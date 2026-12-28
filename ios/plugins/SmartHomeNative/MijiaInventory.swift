@@ -55,6 +55,20 @@ struct MijiaInventory: Equatable {
     let home: MijiaHome
     var devices: [MijiaDevice]
 
+    // A child is addressed by its own DID. The optional channel is an
+    // additional identity discriminator, not a prerequisite for a gateway.
+    func parentReady(for device: MijiaDevice) -> Bool {
+        guard device.parentID != nil else { return true }
+        guard let hub = parent(of: device) else { return false }
+        return hub.online == true && !hub.controlRestricted && hub.model?.isEmpty == false
+    }
+
+    func canOpenControls(_ device: MijiaDevice) -> Bool {
+        guard canIdentify(device), device.online == true, parentReady(for: device),
+              let model = device.model, MijiaCatalog.hasControls(device) else { return false }
+        return !MijiaCommandTarget.splitReadOnly(model:model, parentModel:parent(of:device)?.model)
+    }
+
     func parent(of device: MijiaDevice) -> MijiaDevice? {
         guard let parentID = device.parentID, parentID != device.id,
               let parent = devices.first(where: { $0.id == parentID }), parent.parentID == nil else { return nil }
@@ -163,12 +177,16 @@ struct MijiaInventoryReader {
     }
 
     func readLampStates(_ inventory: MijiaInventory) async throws -> MijiaInventory {
-        // This allowlist is the already verified read subset in CloudMiotTransport.
+        // Include the protected sockets for display only. Never infer a write grant from this read.
         let models = ["cuco.light.sl4", "devcea.light.ls2302", "devcea.light.ls2304"]
         let eligible = inventory.devices.indices.filter {
             let row = inventory.devices[$0]
+            let outlet = row.model == "chuangmi.plug.m1" || row.model == "chuangmi.plug.hmi208"
+            let exactOutlet = outlet && row.specType.map {
+                MijiaCatalog.fields(model:row.model ?? "",spec:$0).contains(where:\.isPlugPower)
+            } == true
             return row.parentID == nil && row.specVersion != nil && row.online != false &&
-                models.contains(row.model ?? "")
+                (models.contains(row.model ?? "") || exactOutlet)
         }
         var result = inventory
         for start in stride(from: 0, to: eligible.count, by: 30) {

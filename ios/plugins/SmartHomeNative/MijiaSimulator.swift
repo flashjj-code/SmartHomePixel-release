@@ -10,14 +10,49 @@ final class MijiaSimulator: MijiaSyntheticTransport {
     }
     func submit(_ delivery: MijiaDelivery, session: MijiaSession) async throws -> JSON {
         guard enabled else { throw MijiaFailure.disconnected }
-        let body = try delivery.consumeSynthetic(session)
+        // Exercise the device permission boundary; this class never posts to a network.
+        let body = try delivery.consume(session)
+        if delivery.isAction {
+            guard var action = body["params"] as? JSON, action.count == 3 else { throw MijiaFailure.invalid }
+            if mode == "card-1285" { MijiaFixtureTrace.record("play-dispatched") }
+            action["code"] = 0
+            return ["code":0,"result":action]
+        }
         guard var row = (body["params"] as? [JSON])?.first else { throw MijiaFailure.invalid }
+        if let gateway {
+            guard let params = body["params"] as? [JSON], params.count == 1, row.count == 4,
+                  row["did"] as? String == mode, number(row["siid"]) == 2, number(row["piid"]) == 1,
+                  let field = card?.0, field.line == gateway.line,
+                  field.decode(row["value"]) == (gateway.line == 945 ? 1 : 0) else {
+                throw MijiaFailure.invalid
+            }
+            MijiaFixtureTrace.record("child-" + gateway.hub + "-" + gateway.kind)
+        }
         written[try address(row)] = row.removeValue(forKey: "value")
         row["code"] = 0
         return ["code":0, "result":[row]]
     }
     let enabled: Bool
     let mode: String
+    private var gateway: (hub:String, model:String, kind:String, line:Int)? {
+        let terms = mode.split(separator:"-").map(String.init)
+        guard terms.count == 3, terms[0] == "gateway",
+              let model = ["hub":"xiaomi.gateway.hub1","lumi":"lumi.gateway.v3"][terms[1]],
+              let key = ["lamp":1314,"wall":644,"curtain":945,"plug":190][terms[2]] else { return nil }
+        return (terms[1],model,terms[2],key)
+    }
+    private var card: (MijiaProperty,String)? {
+        let labels = [1314:"示例灯",168:"示例插座",394:"示例墙壁开关",1161:"示例空调",
+                      1360:"示例净化器",1285:"示例音箱",1232:"示例电视",945:"示例窗帘",
+                      1099:"示例洗衣机",1153:"热水器",179:"示例只读插座",1383:"示例风扇"]
+        if let gateway, let p = MijiaCatalog.properties.first(where:{ $0.line == gateway.line }) {
+            return (p,[1314:"示例灯",644:"示例墙壁开关",945:"示例窗帘",190:"示例插座"][p.line]!)
+        }
+        guard mode.hasPrefix("card-"), let line = Int(mode.dropFirst(5)), let name = labels[line],
+              let p = (MijiaCatalog.properties + MijiaCatalog.operations).first(where:{ $0.line == line })
+        else { return nil }
+        return (p,name)
+    }
     private var startCount = 0
     private var failedRead = false
     private var deliveredInventory = false
@@ -54,6 +89,13 @@ final class MijiaSimulator: MijiaSyntheticTransport {
         switch api {
         case .homes:
             if mode == "empty" { return ["homelist": [JSON]()] }
+            if gateway != nil {
+                let room: JSON = ["id":"401","name":"示例客厅","dids":[mode,"fixture-hub"]]
+                return ["homelist":[["id":"40","uid":"100","name":"示例屋","roomlist":[room]]]]
+            }
+            if card != nil || mode == "guide-narrow" {
+                return ["homelist":[["id":"40","uid":"100","name":"示例屋","roomlist":[["id":"401","name":"示例客厅"]]]]]
+            }
             if mode == "review-device" {
                 let rooms: [JSON] = [["id": "401", "name": "示例客厅", "dids": ["2001"]],
                                      ["id": "402", "name": "示例书房"]]
@@ -97,6 +139,24 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                 throw MijiaFailure.disconnected
             }
             deliveredInventory = true
+            if mode == "guide-narrow" {
+                let plug = MijiaCatalog.properties.first { $0.line == 179 }!
+                let examples: [JSON] = (1...22).map { n in
+                    ["did":"example-\(n)","home_id":"40","room_id":"401","isOnline":true,
+                     "model":plug.model,"spec_type":plug.specs[0],"name":"示例只读插座\(n)"]
+                }
+                return ["device_info":examples]
+            }
+            if let gateway, let (p,name) = card {
+                let hub: JSON = ["did":"fixture-hub","name":"示例网关","model":gateway.model,"isOnline":true]
+                let child: JSON = ["did":mode,"parent_id":"fixture-hub","name":name,"model":p.model,
+                                   "spec_type":p.specs.last!,"isOnline":true]
+                return ["device_info":[hub,child]]
+            }
+            if let (p,name) = card {
+                return ["device_info":[["did":mode,"home_id":"40","room_id":"401","isOnline":true,
+                    "model":p.model,"spec_type":p.specs.last!,"name":name]]]
+            }
             let home = payload["home_id"] as? Int ?? 0
             let did = home == 20 ? "1001" : "2001"
             return ["device_info": [["did": did, "name": "示例台灯", "home_id": String(home),
@@ -108,11 +168,23 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                 result["code"] = 0
                 let key = try address(row)
                 if let value = written[key] { result["value"] = value }
+                else if let (card,_) = card {
+                    let spec = card.specs.last!
+                    let candidates = MijiaCatalog.fields(model:card.model,spec:spec) +
+                        MijiaCatalog.additional(model:card.model,spec:spec)
+                    if let p = candidates.first(where:{ !$0.isAction && $0.readable &&
+                        $0.service == number(row["siid"]) && $0.field == number(row["piid"]) }) {
+                        let defaults:[Int:Double] = [1152:45,1163:24,1285:30,1235:18,1315:70,1383:2820,
+                            1305:MijiaPeriod(start:1320,end:420)!.packed]
+                        let value = defaults[p.line] ?? (p.isSwitch ? 1 : p.choices.first.map(Double.init) ?? p.minimum)
+                        result["value"] = try p.wireValue(value)
+                    } else if card.line == 945 && number(row["piid"]) == 4 { result["value"] = 73 }
+                }
                 else if number(row["siid"]) == 2 && number(row["piid"]) == 1 { result["value"] = true }
                 else if let p = MijiaCatalog.properties.first(where: {
                     $0.model == "cuco.light.sl4" && $0.service == number(row["siid"]) && $0.field == number(row["piid"])
                 }) {
-                    result["value"] = try p.wireValue(p.values?.first.map(Double.init) ?? p.minimum)
+                    result["value"] = try p.wireValue(p.choices.first.map(Double.init) ?? p.minimum)
                 }
                 return result
             }

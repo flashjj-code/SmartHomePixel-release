@@ -116,10 +116,7 @@ final class MijiaControl {
               shown.confirmed, shown.specType == spec, shown.hasDisplayName,
               let key = raw.identity(row, account: account), key != held?.identity,
               state.inventory?.identity(shown, account: account) == key else { return nil }
-        if row.parentID != nil {
-            guard let parent = raw.parent(of: row), parent.online == true, !parent.controlRestricted,
-                  let channel = row.channelID, !channel.isEmpty else { return nil }
-        }
+        guard raw.parentReady(for: row) else { return nil }
         do {
             guard try vault.isCurrentSession(session),
                   let record = try vault.confirmations.read()[key], let grant = record.grant,
@@ -700,6 +697,9 @@ final class MijiaControl {
                 try current(id)
                 _ = try vault.confirmations.reconcile(account: account, homes: state.homes,
                                                                        inventory: inventory)
+                // Admission must see a changed route or newly restricted parent
+                // before the optional lamp read can suspend this refresh.
+                cached[chosen.id] = inventory
                 var updated = inventory
                 do { updated = try await reader.readLampStates(inventory) }
                 catch MijiaFailure.auth { throw MijiaFailure.auth }

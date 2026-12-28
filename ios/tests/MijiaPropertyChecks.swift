@@ -22,6 +22,8 @@ import Foundation
     var holdTransport = false
     var transports = 0
     var devices = ["sample"]
+    var twoHomes = false
+    var countdownDelta = 0
     var source = 2
     var measured: Int?
     var versionOverride: String?
@@ -31,13 +33,16 @@ import Foundation
     var split = false
     var gateway: String?
     var missingChannel = false
+    var customDevices: [JSON]?
+    var omitReadMetadata = false
     var duplicate = false
     var readCode = [Int:Int]()
     var lateEffects = 0
     init(_ model: String, _ spec: String) {
         self.spec = spec
-        self.fields = MijiaCatalog.fields(model:model,spec:spec)
+        self.fields = MijiaCatalog.fields(model:model,spec:spec) + MijiaCatalog.additional(model:model,spec:spec)
         for p in fields where p.readable {
+            if p.isTime { samples[p.line] = MijiaPeriod(start:1320,end:420)!.packed; continue }
             samples[p.line] = p.isSwitch ? 1 : p.choices.first.map(Double.init) ?? p.minimum
         }
     }
@@ -51,8 +56,11 @@ import Foundation
         switch api {
         case .homes:
             let rooms: [JSON] = [["id":"7","name":"甲"],["id":"8","name":"乙"]]
-            return ["homelist":[["id":"20","uid":"100","name":"房","roomlist":rooms]]]
+            var homes: [JSON] = [["id":"20","uid":"100","name":"房","roomlist":rooms]]
+            if twoHomes { homes.append(["id":"21","uid":"100","name":"乙屋","roomlist":rooms]) }
+            return ["homelist":homes]
         case .devices:
+            if let customDevices { return ["device_info":customDevices] }
             return ["device_info":devices.map { did -> JSON in
                 var row: JSON = ["did":did,"isOnline":true,"name":"示例"+did,"room_id":room,"model":fields[0].model,
                  "spec_type":versionOverride ?? spec,"readOnly":deny,"requiresAuthentication":requireAuthentication]
@@ -71,19 +79,25 @@ import Foundation
             let output: [JSON] = try params.map { input -> JSON in
                 var row = input
                 row["code"] = 0
-                row["datasource"] = source
+                if !omitReadMetadata { row["datasource"] = source }
                 row["exe_time"] = measured
                 if fields[0].isHeater && number(input["piid"]) == 5 {
                     reads.append(-5)
                     row["value"] = 1
                     return row
                 }
-                guard let p = fields.first(where: { $0.service == number(input["siid"]) && $0.field == number(input["piid"]) }),
+                if fields.contains(where:{ [627,685,945].contains($0.line) }),
+                   number(input["siid"]) == 2, fields.first(where:{ !$0.isAction && $0.service == 2 && $0.field == number(input["piid"]) }) == nil {
+                    row["value"] = 37
+                    return row
+                }
+                guard let p = fields.first(where: { !$0.isAction && $0.service == number(input["siid"]) && $0.field == number(input["piid"]) }),
                       p.readable else { preconditionFailure("GET of undeclared or write-only key") }
                 reads.append(p.line)
                 row["code"] = readCode[p.line] ?? 0
                 if let v = samples[p.line], !missing.contains(p.line) {
-                    if p.line == 1360 && v == 3 { row["value"] = 3 }
+                    if [445,480,517,1260,1285].contains(p.line) { row["value"] = Int(v) }
+                    else if p.line == 1360 && v == 3 { row["value"] = 3 }
                     else { row["value"] = try p.wireValue(v) }
                 }
                 return row
@@ -101,9 +115,35 @@ import Foundation
         catch { rejectedAtBoundary += 1; throw error }
         do { _ = try request.consumeSynthetic(session); preconditionFailure("delivery reused") }
         catch { replaysBlocked += 1 }
+        if request.isAction {
+            guard body.count == 1, var row = body["params"] as? JSON, row.count == 3,
+                  let did = row["did"] as? String, devices.contains(did),
+                  let p = fields.first(where: { $0.isAction && $0.inputIDs == [] &&
+                      $0.service == number(row["siid"]) && $0.field == number(row["aiid"]) }) else {
+                throw MijiaFailure.invalid
+            }
+            calls.append((did,p.line,0))
+            if pauseOnce.remove(p.line) != nil {
+                await withCheckedContinuation { paused[p.line] = $0 }
+            }
+            if unavailable { throw MijiaFailure.disconnected }
+            row["code"] = results[p.line] ?? 0
+            return ["code":0,"result":row]
+        }
+        if let items = body["params"] as? [JSON], var row = items.first, let wire = row.removeValue(forKey:"value") as? String {
+            guard items.count == 1, body.count == 1, row.count == 3, let did = row["did"] as? String,
+                  devices.contains(did), let period = MijiaPeriod(reading:wire),
+                  let p = fields.first(where:{ $0.isTime && $0.service == number(row["siid"]) && $0.field == number(row["piid"]) }) else {
+                throw MijiaFailure.invalid
+            }
+            calls.append((did,p.line,period.packed))
+            samples[p.line] = period.packed
+            row["code"] = results[p.line] ?? 0
+            return ["code":0,"result":row]
+        }
         guard body.count == 1, let params = body["params"] as? [JSON], params.count == 1,
               var row = params.first, row.count == 4, let did = row["did"] as? String, devices.contains(did),
-              let p = fields.first(where:{ $0.service == number(row["siid"]) && $0.field == number(row["piid"]) }),
+              let p = fields.first(where:{ !$0.isAction && $0.service == number(row["siid"]) && $0.field == number(row["piid"]) }),
               let raw = row.removeValue(forKey:"value") as? NSNumber,
               (String(cString:raw.objCType) == "c") == p.isSwitch, let value = p.decode(raw)
         else { preconditionFailure("unexpected payload") }
@@ -115,7 +155,7 @@ import Foundation
         if let ms = delay[p.line] { try await Task.sleep(for:.milliseconds(ms)) }
         if unavailable { throw MijiaFailure.disconnected }
         if code == 0 && !frozen.contains(p.line) && p.readable {
-            samples[p.line] = value
+            samples[p.line] = p.line == 1383 ? value - Double(countdownDelta) : value
             if p.isHeater { lateEffects += 1 }
         }
         row["code"] = code
@@ -138,7 +178,7 @@ import Foundation
     }
     private static func fixture(_ line: Int, spec: String? = nil, many: Bool = false, split: Bool = false, gateway: String? = nil)
       async throws -> (MijiaControl,PropertyCloud,Device,TestStorage) {
-        let p = MijiaCatalog.properties.first { $0.line == line }!
+        let p = (MijiaCatalog.properties + MijiaCatalog.operations).first { $0.line == line }!
         let api = PropertyCloud(p.model,spec ?? p.specs[0])
         if many { api.devices.append("other") }
         api.split = split
@@ -159,7 +199,7 @@ import Foundation
         try await wait("read \(line)") {
             api.devices.filter { gateway == nil || $0 != "other" }.allSatisfy { id in
                 guard let device = c.commands.devices[id] else { return false }
-                return device.readings.count == device.fields.filter(\.readable).count
+                return device.readings.count == device.controls.filter(\.readable).count
             }
         }
         return (c,api,c.commands.devices["sample"]!,store)
@@ -207,7 +247,17 @@ import Foundation
                     for choice in values {
                         try check(p.permitsDeviceWrite(choice) != prohibited(choice), "device boundary \(p.line)")
                     }
-                    api.useDeviceGate = !prohibited(value)
+                    api.useDeviceGate = !prohibited(value) && p.allowsControl(value)
+                    if p.line == 813 {
+                        // K812 just exercised turning the lamp off. Restore a distinct
+                        // known starting state for this independent brightness case.
+                        api.samples[812] = 1
+                        await c.commands.read(d)
+                    }
+                    if p.line == 1021 {
+                        api.samples[1015] = 2
+                        await c.commands.read(d)
+                    }
                     let prior = api.calls.count
                     try await tap(c,d,p,value)
                     try await wait("write \(p.line) \(spec)") { api.calls.count > prior }
@@ -232,6 +282,7 @@ import Foundation
         try await heater()
         try await adversarial()
         try await physicalGate()
+        try await operations()
     }
 
     private static func receipts() throws {
@@ -389,7 +440,12 @@ import Foundation
         family.cancelReview()
         api.missingChannel = true
         family.refresh()
-        try await wait("missing channel") { family.state.load == .loaded && family.commands.devices["sample"] == nil }
+        // A known channel disappearing changes the binding. A new, never-channelled
+        // gateway child is a different case, exercised by gatewayChildren().
+        try await wait("previous channel identity retired") {
+            family.state.load == .loaded && family.commands.devices["sample"] == nil &&
+            family.confirmedIdentity(for:"sample") == nil
+        }
         family.commands.requestValue(child,lamp,1)
         try check(api.calls.count == 1,"no stale child")
         family.detach()
@@ -446,7 +502,7 @@ import Foundation
 
         let (fresh,b,y,_) = try await fixture(1314)
         b.frozen.insert(1314)
-        fresh.commands.timeScale = 0.05
+        fresh.commands.timeScale = 0.25
         fresh.commands.requestValue(y,lamp,0)
         try await wait("quiet window") { y.pending == nil && !y.checking }
         await fresh.commands.read(y)
@@ -631,6 +687,614 @@ import Foundation
             ui.detach()
         }
         print("PASS protection: \(blocked) refusals, zero sends; 2 gateways x 2 child kinds, USB both, curtain open/pause/close")
+    }
+
+    // Exercise all fourth-batch rows through an independently enumerated expected set.
+    // A refusal is not counted as an implemented command.
+    private static func operations() async throws {
+        let allowed: Set<Int> = [
+            212,390,393,417,418,419,447,449,450,451,452,453,456,457,458,459,462,463,466,
+            482,484,485,486,487,488,491,492,494,495,498,500,501,519,520,521,522,524,526,527,530,532,534,
+            589,817,827,828,993,995,1018,1019,1045,1099,1100,1111,1112,1113,1191,1202,
+            1232,1233,1234,1239,1240,1241,1242,1243,1244,1245,1246,1247,
+            1263,1264,1265,1266,1268,1269,1270,1272,1287,1289,1290,1291,1292,1293,
+            1296,1297,1300,1302,1303,1305,1306,1361,1379,1380
+        ]
+        let ops = MijiaCatalog.operations
+        try check(ops.count == 234 && ops.filter(\.isAction).count == 157 &&
+                  Set(ops.filter(\.offered).map(\.line)) == allowed,"fourth scope")
+        var exercised = 0, rejected = 0, parameterized = Set<Int>()
+        for p in ops {
+            for spec in p.specs {
+                let tag = spec.split(separator:":")[6]
+                if !allowed.contains(p.line) {
+                    let api = PropertyCloud(p.model,spec)
+                    api.useDeviceGate = true
+                    let identity = MijiaIdentity(account:"100",region:"cn",home:"20",owner:"100",did:"sample",
+                                                model:p.model,parent:nil,parentModel:nil)
+                    let t = MijiaCommandTarget(identity:identity,spec:spec,room:"7",source:"7",grant:UUID(),epoch:UUID())
+                    if p.inputIDs?.isEmpty == false { parameterized.insert(p.line) }
+                    for value in [0.0,1.0] {
+                        do {
+                            _ = try await api.submit(.adversarial(t,property:p,value:value),session:credentials("100"))
+                            throw Failure(message:"forbidden \(p.line)")
+                        } catch MijiaFailure.unsafe {}
+                    }
+                    try check(api.calls.isEmpty && api.rejectedAtBoundary == 2 &&
+                              MijiaCatalog.additional(model:p.model,spec:spec).allSatisfy { $0.line != p.line },
+                              "must be absent and refused \(p.line)")
+                    rejected += 1
+                    print("I1_OPERATION",p.line,tag,"DENIED")
+                    continue
+                }
+                let (ui,api,d,_) = try await fixture(p.line,spec:spec)
+                api.useDeviceGate = true
+                guard d.presented.contains(p), let name = d.name(p) else { throw Failure(message:"not present \(p.line)") }
+                ui.beginReview("sample")
+                try check(ui.state.review?.page == .controls,"actual card required")
+                let target = p.isTime ? MijiaPeriod(start:1230,end:360)!.packed :
+                    (p.isRing ? 5 : Double(p.values?.last ?? 0))
+                if p.risk != .direct {
+                    ui.commands.requestValue(d,p,target)
+                    try check(ui.commands.prompt?.risk == p.risk && api.calls.isEmpty,"cancel before dispatch")
+                    ui.commands.cancelPrompt()
+                }
+                try await tap(ui,d,p,target)
+                try await wait("operation \(p.line)") { api.calls.count == 1 && d.pending == nil && !d.checking }
+                try check(api.replaysBlocked == 1 && api.calls.first?.1 == p.line &&
+                          api.calls.first?.2 == target && !d.unknown && !d.failure,"single operation \(p.line)")
+                if p.isRing || p.isTime || p.operation == .option {
+                    try check(d.readings[p.line]?.value == target,"readback \(p.line)")
+                }
+                if p.feedback == .remote || p.feedback == .media {
+                    try check(ui.commands.notice == nil,"silent success \(name)")
+                } else if !p.readable { try check(ui.commands.notice == "已发送","sent only") }
+                ui.detach()
+                exercised += 1
+                print("I1_OPERATION",p.line,tag,"PASS")
+            }
+        }
+        try check(exercised + rejected == 359 && parameterized.count == 19,"fourth expanded")
+        print("PASS fourth profiles",exercised,"sent",rejected,"blocked; 19 parameterized rows denied")
+        try await actionEffects()
+        try await cardRules()
+        try await endToEndOperations()
+        try await scopeAudit()
+        try await gatewayChildren()
+        try await offStateRules()
+    }
+
+    private static func actionEffects() async throws {
+        let p = MijiaCatalog.operations.first { $0.line == 1289 }!
+        func parse(_ code:Int, _ r:JSON) -> MijiaWriteResult {
+            MijiaWriteResult.parse(["code":code,"result":r],did:"sample",property:p)
+        }
+        let good: JSON = ["did":"sample","siid":p.service,"aiid":p.field,"code":0,"out":[Any]()]
+        try check(parse(0,good) == .success && parse(1,good) == .unknown && parse(403,good) == .unknown,"strict action receipt")
+        for (key,bad) in [("did","other" as Any),("aiid",0),("siid",999),("piid",1),("out",[1]),("code",1),("code",true)] {
+            var row = good; row[key] = bad
+            try check(parse(0,row) == .unknown,"bad action receipt \(key)")
+        }
+        for line in [1289,1239,1379,1296,1232,1099,993,1100,1111] {
+            let (ui,api,d,_) = try await fixture(line)
+            api.useDeviceGate = true
+            api.pauseOnce.insert(line)
+            var timer: CheckedContinuation<Void,Never>?
+            ui.commands.syntheticDeadline = { _ in await withCheckedContinuation { timer = $0 } }
+            let op = d.field(line)!
+            try await tap(ui,d,op,0)
+            try await wait("paused \(line)") { timer != nil && api.paused[line] != nil }
+            ui.beginReview("sample")
+            try check(!ui.canRevise(ui.state.review!),"locked in flight")
+            ui.commands.requestValue(d,op,0)
+            try check(api.calls.count == 1 && d.pending != nil,"duplicate in flight")
+            timer?.resume()
+            try await wait("watchdog \(line)") { d.sent == nil }
+            if [1289,1239,1379,1296].contains(line) {
+                try check(!d.unknown && d.pending == nil,"timeout released")
+                let feedback = [1239,1379].contains(line) ? nil : "结果未知"
+                try check(ui.commands.notice == feedback,"timeout policy")
+                ui.commands.syntheticDeadline = nil
+                ui.commands.requestValue(d,op,0)
+                try await wait("new explicit press") { api.calls.count == 2 && d.sent == nil }
+            } else {
+                try check(d.unknown && !ui.canRevise(ui.state.review!),"unknown lock")
+                if [993,1100,1099,1111].contains(line) {
+                    let stop = [993:995,1099:1100,1111:1112][line]
+                    try check(d.stopButton?.line == stop,"independent stop for \(line)")
+                    if let stop {
+                        ui.commands.syntheticDeadline = nil
+                        ui.commands.requestValue(d,d.field(stop)!,0)
+                        try await wait("stop respected") { api.calls.count == 2 && d.unknown }
+                        try check(d.unresolved == op,"stop does not silently resolve previous question")
+                    }
+                }
+                ui.commands.answer(d,id:d.pending!.id,yes:true)
+            }
+            let count = api.calls.count
+            api.paused.removeValue(forKey:line)?.resume()
+            try await Task.sleep(for:.milliseconds(20))
+            try check(api.calls.count == count && d.pending == nil,"late receipt cannot replay or relock")
+            ui.detach()
+        }
+        print("PASS action echoes, timeout release, silent remote, unknown prompt, stop, revoke and late receipt")
+    }
+
+    private static func cardRules() async throws {
+        let label = MijiaDeviceName(base:"客厅音箱",suffix:"",full:"客厅音箱",duplicate:false)
+        for line in [445,480,517,1260,1285] {
+            let (ui,api,d,_) = try await fixture(line)
+            api.samples[line] = 0
+            await ui.commands.read(d)
+            let minimum = [517:5,1260:1][line] ?? 0
+            try check(d.rowDetail == (minimum == 0 ? "音量 0%" : nil),"model zero policy \(line)")
+            if [517,1260].contains(line) {
+                try check(d.readings[line] == nil && !d.field(line)!.accepts(0),"zero display cannot authorize writes")
+            }
+            api.missing.insert(line)
+            await ui.commands.read(d)
+            try check(d.rowDetail == nil,"no volume value \(line)")
+            api.missing.remove(line)
+            for n in [minimum,-1,101] {
+                api.samples[line] = Double(n)
+                await ui.commands.read(d)
+                try check(d.rowDetail == (n == minimum ? "音量 \(minimum)%" : nil),"volume limits \(line)")
+                if n != minimum { try check(d.readings[line] == nil,"out of range not trusted") }
+            }
+            ui.detach()
+        }
+        for line in [1153,1122] {
+            for result in [0,-704040003,-704083036] {
+                let (ui,api,d,_) = try await fixture(line)
+                let power = d.field(line)!
+                api.useDeviceGate = true
+                api.pauseOnce.insert(line)
+                api.results[line] = result
+                var ring: CheckedContinuation<Void,Never>?
+                ui.commands.syntheticRing = { await withCheckedContinuation { ring = $0 } }
+                ui.commands.timeScale = 1
+                try check(d.presented.map(\.line) == [line],"only close")
+                ui.commands.tapSwitch(d,power,0)
+                ui.commands.tapSwitch(d,power,0)
+                try check(!d.slow && d.pending != nil && (line != 1153 || d.heaterDimmed),"immediate feedback")
+                try await wait("ring not elapsed") { ring != nil && api.paused[line] != nil }
+                try check(!d.slow && api.calls.count == 1 && ui.commands.prompt == nil,"pre-ring once")
+                ring?.resume()
+                try await wait("one second ring") { d.slow }
+                api.paused.removeValue(forKey:line)?.resume()
+                try await wait("close settlement") { d.sent == nil }
+                try check(api.calls.count == 1 && d.unknown == (result == -704083036),"single stop")
+                if d.unknown {
+                    ui.commands.answer(d,id:d.pending!.id,yes:false)
+                } else {
+                    try check(ui.commands.notice == (result == 0 ? "已发送" : "没成功"),"close result")
+                }
+                try check(!d.heaterDimmed && api.calls.count == 1,"no retry after answering")
+                ui.detach()
+            }
+        }
+        let fields = MijiaCatalog.properties + MijiaCatalog.operations
+        func item(_ n:Int) -> MijiaProperty { fields.first { $0.line == n }! }
+        let question = item(1302).question(device:label,name:"闹钟铃声",value:5)
+        try check(question.text == "客厅音箱闹钟铃声换成 5 号了吗？" && question.no == "没换" && question.yes == "换了","ring wording")
+        let wall = MijiaDeviceName(base:"墙壁开关",suffix:"",full:"墙壁开关",duplicate:false)
+        try check(item(394).question(device:wall,name:item(394).titleLabel,value:1).text == "墙壁开关左键开了吗？" &&
+                  !item(394).canStopUnknown,"multi-key question")
+        for n in [993,1100] {
+            let question = item(n).question(device:label,name:"暂停",value:0)
+            try check(question.text.hasSuffix("暂停了吗？") && question.no == "没暂停" && question.yes == "暂停了","pause wording")
+        }
+        let countdown = item(1383)
+        try check(countdown.display(0)=="关" && countdown.display(45)=="1 分钟" && countdown.display(90)=="2 分钟" &&
+                  countdown.display(28800)=="480 分钟" && countdown.next(from:2820,direction:1)==3000 &&
+                  countdown.next(from:2820,direction:-1)==2400 && !countdown.allowsControl(90),"countdown conversion")
+        try check(countdown.matches(597,target:600,previous:1200,elapsed:.milliseconds(2500)) &&
+                  !countdown.matches(596,target:600,previous:1200,elapsed:.milliseconds(2500)) &&
+                  !countdown.matches(597,target:600,previous:597,elapsed:.seconds(3)) &&
+                  !countdown.matches(589,target:600,previous:1200,elapsed:.seconds(40)),"bounded countdown")
+        for n in [350,1059,1161,1340] {
+            let power=item(n)
+            let mode = item(power.modeLine!)
+            try check(power.requirement(1,mode:nil,critical:false) == .confirm,"unknown mode")
+            for x in mode.choices {
+                let risk:MijiaRisk = ["制热","自动"].contains(mode.display(Double(x))) ? .confirm : .direct
+                try check(mode.requirement(Double(x),mode:nil,critical:false)==risk &&
+                          power.requirement(1,mode:Double(x),critical:false)==risk &&
+                          power.requirement(0,mode:Double(x),critical:false) == .direct,"mode policy")
+            }
+        }
+        try check(MijiaPeriod(reading:"22:00:00-07:00:00")?.display=="22:00–07:00" &&
+                  MijiaPeriod(reading:"24:00:00-07:00:00")==nil &&
+                  MijiaPeriod(reading:"12:33:23-12:34:00")==nil,"period strict parsing")
+        print("PASS four speaker variants + reference, heater, humidifier, AC modes, wall, ring, pause, period and timer")
+    }
+
+    private static func endToEndOperations() async throws {
+        for outcome in ["exact","tick","excess","old"] {
+            let (ui,api,d,_) = try await fixture(1383)
+            api.useDeviceGate = true
+            let timer = d.field(1383)!
+            api.samples[1383] = 2820
+            await ui.commands.read(d)
+            ui.beginReview("sample")
+            try check(api.calls.isEmpty && d.value(timer)==2820,"opening a timer sends nothing")
+            if outcome == "tick" { api.countdownDelta = 1 }
+            if outcome == "excess" { api.countdownDelta = 55 }
+            if outcome == "old" { api.frozen.insert(1383) }
+            let value = timer.next(from:2820,direction:1)
+            try await tap(ui,d,timer,value)
+            try await wait("countdown readback \(outcome)") { d.pending == nil || d.unknown }
+            try check(api.calls.count == 1 && api.calls[0].2 == 3000 &&
+                d.unknown == ["excess","old"].contains(outcome),"bounded countdown \(outcome)")
+            ui.detach()
+        }
+        for (line,detail) in [(627,nil),(684,nil),(945,"37%")] as [(Int,String?)] {
+            let (ui,_,d,_) = try await fixture(line)
+            try check(d.rowDetail == detail && d.presented.contains(where:{ [628,685,946].contains($0.line) }) == (line==945),
+                      "window/canvas positions")
+            ui.detach()
+        }
+        for line in [168,191] {
+            let (ui,api,d,_) = try await fixture(line)
+            api.useDeviceGate = true
+            let port = d.field(line)!
+            for value in [0.0,1.0] {
+                ui.commands.requestValue(d,port,value)
+                guard let prompt = ui.commands.prompt else { throw Failure(message:"USB bypass") }
+                try check(prompt.risk == .confirm && prompt.property == port,"both USB directions confirmed")
+                ui.commands.authorize(prompt)
+                try await wait("USB confirmed") { d.pending == nil && !d.checking }
+            }
+            let outlet = d.field(line==168 ? 167 : 190)!
+            try check(d.visible(outlet) == (line==191) && api.calls.map { $0.2 } == [0,1],"socket grant independent of USB")
+            ui.detach()
+        }
+        for n in [350,1059,1161,1340] {
+            let (ui,api,d,_) = try await fixture(n)
+            api.useDeviceGate = true
+            api.samples[n] = 0
+            api.missing.insert(d.field(n)!.modeLine!)
+            await ui.commands.read(d)
+            ui.commands.requestValue(d,d.field(n)!,1)
+            try check(ui.commands.prompt?.risk == .confirm && api.calls.isEmpty,"unknown mode needs confirmation")
+            ui.commands.cancelPrompt()
+            ui.detach()
+        }
+        for scope in ["account","renew","logout","house","network","background"] {
+            let (ui,api,d,store) = try await fixture(1289)
+            api.useDeviceGate = true
+            if scope == "house" {
+                api.twoHomes = true
+                ui.refresh()
+                try await wait("second home") { ui.state.homes.count == 2 && ui.state.load == .loaded }
+            }
+            api.holdTransport = true
+            ui.commands.timeScale = 1
+            ui.commands.tapButton(d,d.field(1289)!,0)
+            try await wait("pending action handoff") { api.transports == 1 }
+            switch scope {
+            case "account": try MijiaVault(store).save(credentials("200"))
+            case "renew":
+                var renewed = credentials("100")
+                renewed["serviceToken"] = "synthetic-rotation"
+                try MijiaVault(store).save(renewed)
+            case "logout": ui.logout()
+            case "house": ui.select(ui.state.homes.first(where:{ $0.id == "21" })!)
+            case "network": ui.network(available:false,changed:true)
+            default: ui.foreground(false)
+            }
+            api.holdTransport = false
+            try await wait("stale scope \(scope)") { api.rejectedAtBoundary == 1 }
+            if scope == "network" { ui.network(available:true,changed:true) }
+            if scope == "background" { ui.foreground(true) }
+            try await Task.sleep(for:.milliseconds(40))
+            try check(api.calls.isEmpty && api.transports == 1,"scope does not trigger replay")
+            ui.detach()
+        }
+        for line in [1289,1191] {
+            let (ui,api,d,store) = try await fixture(line)
+            api.useDeviceGate = true
+            api.pauseOnce.insert(line)
+            try await tap(ui,d,d.field(line)!,0)
+            try await wait("pending before restart") { api.paused[line] != nil }
+            ui.detach()
+            let reopened = MijiaControl(api:api,vault:MijiaVault(store))
+            reopened.attach()
+            try await wait("reopen without replay") { reopened.commands.devices["sample"] != nil }
+            api.paused.removeValue(forKey:line)?.resume()
+            try await Task.sleep(for:.milliseconds(20))
+            try check(api.calls.count == 1 && reopened.commands.devices["sample"]?.unknown == (line==1191),
+                      "restart preserves resets and releases playback without repeating either")
+            reopened.detach()
+        }
+        try check(MijiaCopy.guideSections.map { $0.0 } == ["首次核对","核对错了","重名","结果未知","热水器","插座","网关路由"],"guide sections")
+        print("PASS timer wire and drift, window positions, USB both families, AC unknown-mode consent, action scopes, restart and guide")
+    }
+
+    private static func scopeAudit() async throws {
+        let denied: Set<Int> = [
+            167,179,180,213,215,217,253,254,255,256,260,261,262,266,267,268,284,285,320,321,
+            375,404,430,432,548,583,587,588,628,630,631,632,685,851,853,856,857,860,861,862,
+            867,868,869,870,871,872,874,876,878,921,947,948,949,1035,1071,1072,1073,1074,1075,
+            1076,1123,1124,1125,1126,1127,1128,1129,1152,1221,1320,1321,1322,1348
+        ]
+        let all = MijiaCatalog.properties + MijiaCatalog.operations
+        try check(Set(MijiaCatalog.properties.filter { !$0.offered }.map(\.line)) == denied,"prior permission inventory")
+        try check(Set(all.map(\.line)).count == 589 && all.filter(\.offered).count == 376, "reviewed controls only")
+        var stopped = 0
+        for p in MijiaCatalog.properties where denied.contains(p.line) || p.line == 1122 || p.line == 1153 {
+            for spec in p.specs {
+                let identity = MijiaIdentity(account:"100",region:"cn",home:"20",owner:"100",did:"sample",
+                                            model:p.model,parent:nil,parentModel:nil)
+                let t = MijiaCommandTarget(identity:identity,spec:spec,room:"7",source:"7",grant:UUID(),epoch:UUID())
+                let api = PropertyCloud(p.model,spec)
+                api.useDeviceGate = true
+                let values:[Double] = !denied.contains(p.line) ? [1] : p.values?.map(Double.init) ?? [p.minimum,p.maximum]
+                for value in values {
+                    do {
+                        _ = try await api.submit(.adversarial(t,property:p,value:value),session:credentials("100"))
+                        throw Failure(message:"denial \(p.line)")
+                    } catch MijiaFailure.unsafe {}
+                    stopped += 1
+                }
+                try check(api.calls.isEmpty && api.rejectedAtBoundary == values.count,"forbidden channel emits zero")
+            }
+        }
+        let reset = all.first { $0.line == 1190 }!
+        try check(reset.risk == .hold && reset.inputIDs == nil && !reset.offered &&
+            reset.confirmationButton(1,hold:true) == "按住重置","K1190 is a hidden hold-only write, not an action")
+        let usb = all.first { $0.line == 168 }!
+        let name = MijiaDeviceName(base:"插座",suffix:"",full:"插座",duplicate:false)
+        try check(usb.title(device:name,name:usb.titleLabel,value:1)=="开启 USB 供电？","USB wording")
+        let (tv,api,d,_) = try await fixture(1235)
+        api.useDeviceGate = true
+        api.unavailable = true
+        api.missing.insert(1235)
+        tv.commands.requestValue(d,d.field(1235)!,20)
+        try await wait("unknown TV volume") { d.unknown }
+        tv.commands.requestValue(d,d.field(1232)!,0)
+        try check(tv.commands.prompt?.risk == .confirm && api.calls.count == 1,"TV stop must be confirmed")
+        tv.commands.cancelPrompt()
+        tv.detach()
+        print("PASS prior hidden rows, heater and humidifier direction: \(stopped) attempts refused, zero sends; K1190 and TV confirmation")
+    }
+
+    private static func gatewayChildren() async throws {
+        for hub in ["xiaomi.gateway.hub1","lumi.gateway.v3"] {
+            for n in [1314,644,945,190] {
+                let p = MijiaCatalog.properties.first { $0.line == n }!
+                let api = PropertyCloud(p.model,p.specs[0])
+                api.useDeviceGate = true
+                api.omitReadMetadata = true
+                let store = TestStorage()
+                let vault = MijiaVault(store)
+                try vault.logout()
+                try vault.save(credentials("100"))
+                let parent: JSON = ["did":"hub","model":hub,"isOnline":true]
+                let child: JSON = ["did":"sample","model":p.model,"name":"示例设备","isOnline":true,
+                                   "spec_type":p.specs[0],"parent_id":"hub"]
+                api.customDevices = [child,parent]
+                let ui = MijiaControl(api:api,vault:vault)
+                ui.attach()
+                try await wait("gateway inventory") { ui.state.load == .loaded }
+                let list = ui.state.inventory!
+                let row = list.devices[0]
+                try check(row.channelID == nil && list.canOpenControls(row) && !list.canOpenControls(list.devices[1]),
+                          "parent not a control target")
+                ui.beginReview(row.id)
+                guard let card = ui.state.review, card.page == .first, ui.confirm(card,roomID:nil) else {
+                    throw Failure(message:"child review without an optional route label")
+                }
+                try await wait("child controls") { ui.commands.devices["sample"].map { !$0.polling && $0.readings.count > 0 } == true }
+                let d = ui.commands.devices["sample"]!
+                try check(d.target.identity.parent == "hub" && d.target.identity.channel == nil &&
+                          d.target.identity.parentModel == hub && d.visible(p),"scoped child")
+                let to: Double = n == 945 ? 1 : 0
+                try await tap(ui,d,p,to)
+                try await wait("child write") { api.calls.count == 1 && d.pending == nil }
+                try check(api.calls[0].0 == "sample" && api.calls[0].1 == n && api.calls[0].2 == to,
+                          "correct endpoint and value")
+                ui.detach()
+                let next = MijiaControl(api:api,vault:MijiaVault(store))
+                next.attach()
+                try await wait("no-channel grant restored") { next.commands.devices["sample"] != nil }
+                try check(next.commands.devices["sample"]?.target.grant == d.target.grant &&
+                          next.commands.devices["sample"]?.target.epoch != d.target.epoch &&
+                          api.calls.count == 1, "restored exact scope, no replay")
+                next.detach()
+                print("PASS child",hub,n,"no channel, exact target, restart")
+            }
+        }
+
+        let p = MijiaCatalog.properties.first { $0.line == 1314 }!
+        let api = PropertyCloud(p.model,p.specs[0])
+        api.useDeviceGate = true
+        let parent: JSON = ["did":"hub","model":"xiaomi.gateway.hub1","isOnline":true]
+        let row: JSON = ["did":"sample","model":p.model,"name":"灯","isOnline":true,"spec_type":p.specs[0],
+                         "room_id":"7","parent_id":"hub"]
+        let store=TestStorage(), other = "neighbor"
+        let vault=MijiaVault(store)
+        try vault.logout()
+        try vault.save(credentials("100"))
+        api.customDevices = [row,parent]
+        let ui = MijiaControl(api:api,vault:vault)
+        ui.attach()
+        try await wait("initial inventory") { ui.state.load == .loaded }
+        func replace(_ rows: [JSON]) async throws {
+            api.customDevices = rows
+            ui.refresh()
+            try await wait("replace inventory") { ui.state.load != .loading }
+        }
+        func verify() async throws -> Device {
+            ui.beginReview("sample")
+            guard let card = ui.state.review, card.page == .first, ui.confirm(card,roomID:"7") else {
+                throw Failure(message:"review target")
+            }
+            ui.cancelReview()
+            try await wait("initial read") { ui.commands.devices["sample"]?.readings[1314] != nil }
+            return ui.commands.devices["sample"]!
+        }
+        let bound = try await verify()
+        api.holdTransport = true
+        ui.commands.requestValue(bound,p,0)
+        try await wait("consumption pending") { api.transports == 1 }
+        var restricted = parent
+        restricted["readOnly"] = true
+        try await replace([row,restricted])
+        api.holdTransport = false
+        try await wait("stale grant blocked") { api.rejectedAtBoundary == 1 }
+        try check(api.calls.isEmpty && ui.commandContext("sample") == nil,"no write through newly restricted hub")
+        for key in ["isOnline","readOnly","canControl","requiresAuthentication","model","absent"] {
+            var hub = parent
+            if key == "model" { hub[key] = nil }
+            else { hub[key] = key == "readOnly" || key == "requiresAuthentication" }
+            try await replace(key == "absent" ? [row] : [row,hub])
+            guard let list=ui.state.inventory else { throw Failure(message:"missing blocked list") }
+            try check(!list.canOpenControls(list.devices[0]) && ui.commandContext("sample") == nil,
+                      "missing/offline/restricted parent \(key)")
+        }
+        try await replace([row,parent])
+        let rechecked = try await verify()
+        var sibling = row
+        sibling["did"] = other
+        try await replace([row,sibling,parent])
+        ui.beginReview(other)
+        try check(ui.state.review?.page == .conflict && ui.confirmedIdentity(for:other) == nil,"duplicate name not identity")
+        ui.cancelReview()
+        try check(ui.commandContext("sample")?.0.grant == rechecked.target.grant && ui.commandContext(other) == nil,
+                  "same-name sibling cannot reuse grant")
+        api.pauseOnce.insert(1314)
+        ui.commands.requestValue(rechecked,p,0)
+        try await wait("old reply suspended") { api.paused[1314] != nil }
+        var moved = row, second = parent
+        moved["parent_id"] = "next"
+        second["did"] = "next"
+        try await replace([moved,second])
+        try check(ui.commandContext("sample") == nil && ui.confirmedIdentity(for:"sample") == nil,"new parent needs review")
+        let newGrant = try await verify()
+        try check(newGrant.target.grant != rechecked.target.grant,"new grant after move")
+        api.paused.removeValue(forKey:1314)?.resume()
+        try await Task.sleep(for:.milliseconds(30))
+        try check(api.calls.count==1 && newGrant.value(p)==1 && newGrant.pending==nil,"late result dropped")
+        var identified = moved
+        identified["channel_id"]="port"
+        try await replace([identified,second])
+        try check(ui.commandContext("sample") == nil,"known channel cannot inherit unknown grant")
+        _ = try await verify()
+        var collision=identified
+        collision["did"]=other
+        try await replace([identified,collision,second])
+        try check(ui.commandContext("sample")==nil && !ui.state.inventory!.canOpenControls(ui.state.inventory!.devices[0]),
+                  "known channel collision")
+        for key in ["model","name","isOnline","spec_type","did"] {
+            var invalid = row
+            invalid[key] = nil
+            try await replace([invalid,parent])
+            try check(ui.commandContext("sample") == nil,"missing required \(key)")
+            if key == "did" { try check(ui.state.load == .failed,"cannot invent an ID") }
+            else { try check(!ui.state.inventory!.canOpenControls(ui.state.inventory!.devices[0]),"no partial identity") }
+        }
+        for n in [394,973,1314] {
+            let item=MijiaCatalog.properties.first { $0.line == n }!
+            var split=row, hub=parent
+            split["model"]=item.model
+            split["spec_type"]=item.specs[0]
+            if n==1314 { hub["model"]=item.model }
+            try await replace([split,hub])
+            try check(!ui.state.inventory!.canOpenControls(ui.state.inventory!.devices[0]),"read-only split \(n)")
+        }
+        ui.detach()
+        print("PASS gateway negative routes, missing fields, same name, known collisions, parent change, late send/reply")
+    }
+
+    private static func offStateRules() async throws {
+        for (power,version,lines) in [(644,0,[645,646]),(957,0,[958]),(957,1,[958,961])] {
+            let spec = MijiaCatalog.properties.first { $0.line == power }!.specs[version]
+            let (ui,api,d,_) = try await fixture(power,spec:spec)
+            try check((d.field(961) != nil) == (power == 957 && version == 1),"indicator exact version")
+            api.useDeviceGate = true
+            api.samples[power] = 0
+            await ui.commands.read(d)
+            for n in lines {
+                guard let p = d.field(n) else { throw Failure(message:"missing wall setting \(n)") }
+                let target:Double = p.isSwitch ? 0 : 1
+                let prior = api.calls.count
+                try check(ui.commands.selectable(d,p,target),"wall off access \(n)")
+                try await tap(ui,d,p,target)
+                try await wait("wall setting \(n)") { api.calls.count == prior+1 && d.pending == nil && !d.checking }
+                try check(api.calls.last?.1 == n && api.samples[power] == 0,"no wall power")
+            }
+            print("PASS wall off",power,version+1,lines)
+            ui.detach()
+        }
+        let base = MijiaCatalog.properties.first { $0.line == 809 }!
+        for spec in base.specs {
+            let (ui,api,d,_) = try await fixture(809,spec:spec)
+            api.useDeviceGate=true
+            let all = [810,811,812,813,815,816,817,818].compactMap { d.field($0) }
+            try check(all.count == (spec==base.specs.first ? 7:8) && d.field(814)==nil,"M48 version")
+            var decisions=0, sent=0
+            for main in [0.0,1,nil] as [Double?] {
+                for light in [0.0,1,nil] as [Double?] {
+                    for p in all {
+                        api.samples[809]=main
+                        api.samples[812]=light
+                        await ui.commands.read(d)
+                        let target: Double = p.isAction ? 0 : p.isSwitch ? (api.samples[p.line] == 1 ? 0:1) :
+                            (api.samples[p.line] == p.maximum ? p.minimum:p.maximum)
+                        let permitted = p.line == 817 ? main == 1 :
+                            (p.line == 813 ? light == 1 : (p.line != 812 || light != nil))
+                        try check(ui.commands.selectable(d,p,target)==permitted,"M48 eligibility \(p.line)")
+                        let before=api.calls.count
+                        try await tap(ui,d,p,target)
+                        if permitted {
+                            try await wait("M48 send \(p.line)") { api.calls.count == before+1 && d.pending == nil && !d.checking }
+                            try check(api.calls.last?.1 == p.line && api.calls.last?.2 == target,"M48 target")
+                            sent += 1
+                        }
+                        try check(api.calls.count == before + (permitted ? 1 : 0) && api.samples[809] == main,"M48 no start")
+                        decisions += 1
+                    }
+                }
+            }
+            api.samples[809]=1
+            api.samples[812]=1
+            for p in all where p.readable {
+                api.missing.insert(p.line)
+                await ui.commands.read(d)
+                try check(!ui.commands.selectable(d,p,p.minimum),"requires own reading")
+                api.missing.remove(p.line)
+            }
+            api.samples[809]=0
+            await ui.commands.read(d)
+            let duration=d.field(810)!, current=d.value(duration)!
+            let target = current == 2 ? 6.0 : 2.0
+            api.results[810] = -704040003
+            let before=api.calls.count
+            try await tap(ui,d,duration,target)
+            try await wait("rejected") { d.failure && d.pending == nil }
+            try check(ui.commands.notice == "没成功" && d.value(duration) == current && api.calls.count == before+1,"refusal rolls back")
+            api.holdTransport = true
+            try await tap(ui,d,d.field(813)!,api.samples[813] == 1 ? 100:1)
+            try await wait("held light") { d.sent != nil }
+            try check(!ui.commands.selectable(d,duration,target),"lock during pending")
+            d.readings[812] = nil
+            api.holdTransport=false
+            try await wait("brightness rechecked") { api.rejectedAtBoundary == 1 }
+            try check(!api.calls.contains(where:{ $0.1 == 809 }) && api.calls.count == before+1,"no extra writes")
+            d.offline=true
+            try check(!ui.commands.selectable(d,duration,target),"offline")
+            d.offline=false
+            d.denied.insert(810)
+            try check(!ui.commands.selectable(d,duration,target),"denied")
+            d.denied.remove(810)
+            d.readings[810] = .init(value:current,when:.now - .seconds(15))
+            try check(!ui.commands.selectable(d,duration,target),"stale")
+            ui.network(available:false,changed:true)
+            try check(!ui.commands.selectable(d,duration,target),"network")
+            ui.detach()
+            print("PASS M48",spec.split(separator:":")[6],decisions,"matrix",sent,"writes, missing, rollback, pre-send and locks")
+        }
     }
 
     private static func heater() async throws {

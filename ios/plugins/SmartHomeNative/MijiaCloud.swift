@@ -179,7 +179,7 @@ final class MijiaCloud: MijiaPropertyTransport {
 
     func submit(_ delivery: MijiaDelivery, session: MijiaSession) async throws -> JSON {
         let body = try delivery.consume(session)
-        return try await request("/miotspec/prop/set", body, session: session)
+        return try await request(delivery.isAction ? "/miotspec/action" : "/miotspec/prop/set", body, session: session)
     }
 
     private func request(_ path: String, _ payload: JSON, session data: MijiaSession) async throws -> JSON {

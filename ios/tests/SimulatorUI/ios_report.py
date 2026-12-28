@@ -29,6 +29,16 @@ review = destination.parent / "review"
 review.mkdir(exist_ok=True)
 cards = {"i1-review-card-portrait", "i1-review-card-landscape"}
 reviewed = []
+controls = destination.parent / "controls"
+controls.mkdir(exist_ok=True)
+captured = []
+control_cards = {f"i1-card-{slug}-{edge}"
+                 for slug in ("lamp","plug","wall","ac","purifier","speaker","tv","curtain",
+                              "washer","heater","fan","menu","guide","guide-end")
+                 for edge in ("portrait","landscape")}
+control_cards |= {f"i1-card-{slug}-{edge}" for slug in ("small-menu","small-guide-end","speaker-more")
+                  for edge in ("portrait","landscape")}
+control_cards.add("i1-card-speaker-advanced-landscape")
 
 
 def attachments(value):
@@ -77,7 +87,8 @@ for attachment in attachments(manifest):
     additional = suffix == ".png" and base in expected
     endpoint = suffix == ".png" and base in endpoints
     card = suffix == ".png" and base in cards
-    if not (formal or detail or additional or endpoint or card):
+    control = suffix == ".png" and base in control_cards
+    if not (formal or detail or additional or endpoint or card or control):
         continue
     safe_name = Path(name).name
     if not safe_name.endswith(suffix):
@@ -89,6 +100,8 @@ for attachment in attachments(manifest):
         folder, names = scroll, scrolled
     if card:
         folder, names = review, reviewed
+    if control:
+        folder, names = controls, captured
     output = folder / safe_name
     if output.exists():
         raise ValueError("Duplicate named UI evidence")
@@ -102,12 +115,13 @@ for attachment in attachments(manifest):
     names.append(safe_name)
 
 for folder, names in ((destination, index), (evidence, extra), (supplement, supplemental),
-                      (scroll, scrolled), (review, reviewed)):
+                      (scroll, scrolled), (review, reviewed), (controls, captured)):
     (folder / "index.json").write_text(json.dumps(sorted(names), indent=2), encoding="utf-8")
 # Preserve missed taps even when a different test has already failed.
 missed = []
 for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
-             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews", "testDeviceConfirmation"):
+             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews", "testDeviceConfirmation",
+             "testApprovedGuideAndReadOnlyDevice", "testApprovedControlCards", "testGatewayChildrenWithoutChannel"):
     recorded = [event for _, test, event in events if test == case]
     if "reminder-hit" not in recorded:
         missed.append(case)
@@ -120,6 +134,16 @@ if test_status == 0 and missed:
     raise ValueError(f"Missing simulator confirmation of reminder tap: {missed}")
 
 if test_status == 0:
+    play = {stamp for stamp, case, event in events if case == "testApprovedControlCards" and event == "play-dispatched"}
+    if len(play) != 1:
+        raise ValueError("Expected exactly one simulator playback receipt")
+    for hub in ("hub","lumi"):
+        for kind in ("lamp","wall","curtain","plug"):
+            expected_event = f"child-{hub}-{kind}"
+            receipts = {stamp for stamp, case, event in events
+                        if case == "testGatewayChildrenWithoutChannel" and event == expected_event}
+            if len(receipts) != 1:
+                raise ValueError("Expected exactly one checked simulator receipt: " + expected_event)
     actual = {Path(name).stem.split("_", 1)[0] for name in supplemental}
     if actual != expected or len(supplemental) != len(expected):
         raise ValueError(f"Expected {len(expected)} supplemental screenshots, missing {sorted(expected - actual)}")
@@ -127,3 +151,5 @@ if test_status == 0:
         raise ValueError("Missing or duplicate scroll endpoint evidence")
     if len(reviewed) != len(cards) or {Path(n).stem.split("_", 1)[0] for n in reviewed} != cards:
         raise ValueError("Missing or duplicate device confirmation evidence")
+    if len(captured) != len(control_cards) or {Path(n).stem.split("_", 1)[0] for n in captured} != control_cards:
+        raise ValueError("Missing or duplicate control or guide evidence")

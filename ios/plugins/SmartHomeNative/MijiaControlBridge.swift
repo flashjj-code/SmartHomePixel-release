@@ -47,6 +47,7 @@ public final class MijiaControlBridge: NSObject {
         super.init()
         #if targetEnvironment(simulator)
         if fixture {
+            screen.compactGuideFixture = fixtureMode == "guide-narrow"
             screen.simulatedBadge = { home, device in
                 switch (home, device) {
                 case ("20", "1001"): return MijiaCopy.executing
@@ -127,6 +128,9 @@ public final class MijiaControlBridge: NSObject {
         logEntry("mounted key=\(window.isKeyWindow) root=\(type(of: root)) hostInWindow=\(host.view.window != nil) bounds=\(host.view.bounds)")
         updateCover()
         screen.control.foreground(UIApplication.shared.applicationState == .active)
+        #if targetEnvironment(simulator)
+        if fixture && fixtureMode == "guide-offline" { screen.control.network(available:false,changed:true) }
+        #endif
         screen.control.attach()
         #if targetEnvironment(simulator)
         MijiaFixtureTrace.record("attached-\(screen.control.state.page)")
@@ -231,6 +235,9 @@ public final class MijiaControlBridge: NSObject {
                 $0.usesInterfaceType(.wifi) != newPath.usesInterfaceType(.wifi) ||
                 $0.usesInterfaceType(.cellular) != newPath.usesInterfaceType(.cellular)
         } ?? (newPath.status != .satisfied)
+        #if targetEnvironment(simulator)
+        if fixture && fixtureMode == "guide-offline" { return }
+        #endif
         screen.control.network(available: fixture || newPath.status == .satisfied, changed: changed && !fixture)
     }
 
