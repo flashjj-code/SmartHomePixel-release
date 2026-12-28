@@ -8,11 +8,15 @@ targets:
     platform: iOS
     sources:
       - MijiaLogoutTests.swift
+      - MijiaDeviceRowTests.swift
       - ../MijiaChecks.swift
       - ../../plugins/SmartHomeNative/MijiaWire.swift
       - ../../plugins/SmartHomeNative/MijiaVault.swift
       - ../../plugins/SmartHomeNative/MijiaInventory.swift
       - ../../plugins/SmartHomeNative/MijiaControl.swift
+      - ../../plugins/SmartHomeNative/MijiaCopy.swift
+      - ../../plugins/SmartHomeNative/MijiaSimulator.swift
+      - ../../plugins/SmartHomeNative/MijiaView.swift
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.logouttests
       GENERATE_INFOPLIST_FILE: YES

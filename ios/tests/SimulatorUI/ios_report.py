@@ -17,6 +17,8 @@ expected = {
     "i1-extra-more-menu", "i1-extra-house-menu-landscape",
     "i1-extra-single-long-landscape", "i1-extra-long-house-menu",
     "i1-extra-reminder", "i1-extra-expired", "i1-extra-refresh",
+    "i1-extra-offline-list", "i1-extra-expired-list",
+    "i1-extra-expired-return", "i1-extra-room-overflow",
 }
 supplemental = []
 
@@ -105,4 +107,4 @@ if test_status == 0 and missed:
 if test_status == 0:
     actual = {Path(name).stem.split("_", 1)[0] for name in supplemental}
     if actual != expected or len(supplemental) != len(expected):
-        raise ValueError(f"Expected seven supplemental screenshots, missing {sorted(expected - actual)}")
+        raise ValueError(f"Expected {len(expected)} supplemental screenshots, missing {sorted(expected - actual)}")

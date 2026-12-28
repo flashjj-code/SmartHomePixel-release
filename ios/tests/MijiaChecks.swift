@@ -56,12 +56,14 @@ private final class FakeCloud: MijiaAPI {
         let waiting: CheckedContinuation<Any, Error>
     }
     var houseRows: [JSON] = []
+    var properties: [JSON] = []
     var failHomes = false
     var devices: [Read] = []
     var tickets: [CheckedContinuation<MijiaTicket, Error>] = []
     var polls: [CheckedContinuation<JSON, Error>] = []
     var exchanges = 0
     var renewals = 0
+    var renewalError: MijiaFailure?
     var reads = 0
     var nextSession = credentials("100")
 
@@ -73,6 +75,7 @@ private final class FakeCloud: MijiaAPI {
     }
     func renew(_ previous: MijiaSession) async throws -> MijiaSession {
         renewals += 1
+        if let renewalError { throw renewalError }
         return nextSession
     }
     func read(_ api: ReadAPI, _ payload: JSON, session: MijiaSession) async throws -> Any {
@@ -86,7 +89,7 @@ private final class FakeCloud: MijiaAPI {
                 devices.append(Read(home: payload["home_id"] as? Int ?? -1,
                     cursor: payload["start_did"] as? String ?? "", waiting: $0))
             }
-        case .properties: return []
+        case .properties: return properties
         }
     }
 }
@@ -133,10 +136,147 @@ private func until(_ name: String, _ test: () -> Bool) async throws {
 enum Check {
     @MainActor static func run() async throws {
         try await inventory()
+        try await powerReadings()
+        try await expiry()
         try await login()
         try vault()
         try await logoutFaults()
         print("PASS I1 Swift fake cloud and storage")
+    }
+
+    @MainActor private static func powerReadings() async throws {
+        let cloud = FakeCloud()
+        cloud.properties = [
+            ["did": "on", "siid": 2, "piid": 1, "code": 0, "value": true],
+            ["did": "off", "siid": 2, "piid": 1, "code": 0, "value": false],
+            ["did": "failed", "siid": 2, "piid": 1, "code": -1, "value": false],
+            ["did": "absent", "siid": 2, "piid": 1, "code": 0]
+        ]
+        let lamps = ["on", "off", "failed", "absent", "omitted"].map {
+            MijiaDevice(id: $0, name: "示例灯", model: "cuco.light.sl4",
+                specType: "urn:miot-spec-v2:device:light:0000A001:cuco-sl4:1",
+                parentID: nil, roomID: nil, online: true)
+        }
+        let home = MijiaHome(id: "1", owner: "100", name: "示例", rooms: [])
+        let reader = MijiaInventoryReader(api: cloud, session: credentials("100"))
+        let inventory = try await reader.readLampStates(MijiaInventory(home: home, devices: lamps))
+        try require(inventory.devices.map(\.powered) == [true, false, nil, nil, nil],
+                    "only successful power readings distinguish on from off")
+    }
+
+    @MainActor private static func expiry() async throws {
+        let storage = TestStorage()
+        let vault = MijiaVault(storage)
+        try vault.logout()
+        try vault.save(credentials("100"))
+        let api = FakeCloud()
+        api.houseRows = [house(20, "原房"), house(10, "其他房")]
+        let ui = MijiaControl(api: api, vault: vault)
+        ui.attach()
+        try await until("initial home") { api.devices.count == 1 }
+        api.devices[0].waiting.resume(returning: ["device_info": [["did": "original"]]])
+        try await until("initial inventory") { ui.state.load == .loaded }
+        let original = ui.state.inventory
+        let alternate = ui.state.homes[1]
+        // Leave a non-cooperative old read in flight across expiry and the next login.
+        ui.refresh()
+        try await until("stale read") { api.devices.count == 2 }
+        api.renewalError = .rejected
+        ui.refresh()
+        try await until("request before expiry") { api.devices.count == 3 }
+        api.devices[2].waiting.resume(throwing: MijiaFailure.auth)
+        try await until("rejected renewal") { ui.state.page == .expired }
+        try require(original != nil && ui.state.inventory == original && ui.state.selected?.name == "原房",
+                    "expired home retains previous inventory")
+        let reads = api.reads
+        let writes = storage.writes
+        ui.select(alternate)
+        ui.refresh()
+        ui.foreground(true)
+        ui.network(available: true, changed: true)
+        await Task.yield()
+        try require(api.reads == reads && storage.writes == writes && ui.state.inventory == original,
+                    "expired selection and refresh cannot reuse credentials")
+        ui.scan()
+        try await until("scan from expired") { api.tickets.count == 1 }
+        api.tickets[0].resume(returning: ticket("return"))
+        try await until("scan ready") { ui.state.scan == .ready }
+        ui.back()
+        try require(ui.state.page == .expired && ui.state.inventory == original && ui.state.qr == nil,
+                    "back restores read-only inventory")
+        print("PASS expiry, read-only restrictions and scan return")
+
+        for account in ["100", "200"] {
+            let n = api.tickets.count
+            let count = api.devices.count
+            let previous = ui.state.inventory
+            ui.scan()
+            try await until("login scan") { api.tickets.count > n }
+            api.tickets[n].resume(returning: ticket("again"))
+            try await until("login ready") { ui.state.scan == .ready }
+            ui.savePhoto { _, check in try check() }
+            try await until("photo saved") { ui.state.scan == .saved }
+            api.nextSession = credentials(account)
+            // Reuse both house id and owner to catch cross-account cache leaks.
+            api.houseRows = [house(20, account == "100" ? "原房" : "新房")]
+            var updates: [MijiaControl.State] = []
+            ui.changed = { updates.append($0) }
+            ui.waitForConfirmation { true }
+            try await until("login poll") { api.polls.count == n }
+            api.polls[n - 1].resume(returning: [:])
+            try await until("new read") { api.devices.count > count }
+            try require(updates.allSatisfy { $0.inventory == nil } &&
+                        updates.first(where: { $0.page == .home })?.selected == nil &&
+                        ui.state.selected?.name == (account == "100" ? "原房" : "新房"),
+                        "no old data published before fresh account inventory")
+            if account == "200" {
+                try require(updates.allSatisfy { !$0.homes.contains { $0.name == "原房" } },
+                            "no former account house during switch")
+                api.devices[1].waiting.resume(returning: ["device_info": [["did": "late"]]])
+            }
+            api.devices[count].waiting.resume(returning: ["device_info": [["did": account]]])
+            try await until("fresh login inventory") { ui.state.load == .loaded }
+            try await Task.sleep(for: .milliseconds(25))
+            try require(ui.state.inventory?.devices.first?.id == account &&
+                        updates.allSatisfy { $0.inventory == nil || $0.inventory?.devices.first?.id == account },
+                        "only fresh devices after sign-in")
+            ui.changed = nil
+            if account == "100" {
+                try require(ui.state.inventory != previous, "same account fetched new data")
+                ui.refresh()
+                try await until("reauth request") { api.devices.count == count + 2 }
+                api.devices[count + 1].waiting.resume(throwing: MijiaFailure.auth)
+                try await until("second expiry") { ui.state.page == .expired }
+            }
+        }
+        print("PASS same account re-login, account change and stale read")
+        api.renewalError = nil
+        let start = api.devices.count
+        ui.refresh()
+        try await until("same account renewal") { api.devices.count == start + 1 }
+        api.devices[start].waiting.resume(throwing: MijiaFailure.auth)
+        try await until("renewed read") { api.devices.count == start + 2 }
+        api.devices[start + 1].waiting.resume(returning: ["device_info": [["did": "renewed"]]])
+        try await until("renewed") { ui.state.inventory?.devices.first?.id == "renewed" }
+        try require(ui.state.page == .home && api.renewals == 3, "one renewal then reload")
+        ui.refresh()
+        try await until("revoke request") { api.devices.count == start + 3 }
+        api.devices[start + 2].waiting.resume(throwing: MijiaFailure.revoked)
+        try await until("revoked") { ui.state.page == .expired }
+        try require(ui.state.homes.isEmpty && ui.state.inventory == nil && ui.state.selected == nil &&
+                    storage.values["active"] == nil, "revoked clears old account")
+        print("PASS renewal and revocation")
+        ui.detach()
+        try vault.save(credentials("100"))
+        let fresh = MijiaControl(api: api, vault: vault)
+        fresh.attach()
+        try await until("before explicit logout") { api.devices.count == start + 4 }
+        api.devices[start + 3].waiting.resume(returning: ["device_info": [["did": "logout"]]])
+        try await until("logout inventory") { fresh.state.load == .loaded }
+        fresh.logout()
+        try require(fresh.state.page == .login && fresh.state.homes.isEmpty && fresh.state.inventory == nil &&
+                    fresh.state.selected == nil && storage.values["active"] == nil, "explicit logout clears inventory")
+        print("PASS explicit logout")
     }
 
     private struct LogoutFault {

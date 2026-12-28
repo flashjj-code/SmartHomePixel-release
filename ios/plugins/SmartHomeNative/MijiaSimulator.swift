@@ -7,6 +7,7 @@ final class MijiaSimulator: MijiaAPI {
     let mode: String
     private var startCount = 0
     private var failedRead = false
+    private var deliveredInventory = false
 
     init(enabled: Bool, mode: String) {
         self.enabled = enabled
@@ -31,7 +32,7 @@ final class MijiaSimulator: MijiaAPI {
     }
 
     func renew(_ previous: MijiaSession) async throws -> MijiaSession {
-        if mode == "review-expired" { throw MijiaFailure.rejected }
+        if mode == "review-expired" || mode == "review-expired-list" { throw MijiaFailure.rejected }
         return previous
     }
 
@@ -41,13 +42,19 @@ final class MijiaSimulator: MijiaAPI {
         case .homes:
             if mode == "empty" { return ["homelist": [JSON]()] }
             if mode == "review-expired" { throw MijiaFailure.auth }
-            if mode == "review-retry" && !failedRead {
-                failedRead = true
-                throw MijiaFailure.disconnected
+            if deliveredInventory {
+                if mode == "review-expired-list" { throw MijiaFailure.auth }
+                if mode == "review-offline-list" { throw MijiaFailure.disconnected }
             }
-            if mode == "review-single" || mode == "review-many" {
+            if ["review-single", "review-many", "review-retry", "review-rooms",
+                "review-expired-list", "review-offline-list"].contains(mode) {
                 let long = "示例长名称住宅用于验证窄屏房屋标题和列表省略效果"
-                let rooms: [JSON] = [["id": "301", "name": "示例书房", "dids": ["2001"]]]
+                var rooms: [JSON] = [["id": "301", "name": "示例书房", "dids": ["2001"]]]
+                if mode == "review-rooms" {
+                    for i in 1...6 {
+                        rooms.append(["id": String(301 + i), "name": "示例房间\(i)"])
+                    }
+                }
                 var homes: [JSON] = [["id": "30", "uid": "100", "name": long, "roomlist": rooms]]
                 if mode == "review-many" {
                     for i in 1...8 {
@@ -67,6 +74,11 @@ final class MijiaSimulator: MijiaAPI {
             ]]
         case .devices:
             try await Task.sleep(for: .milliseconds(350))
+            if mode == "review-retry" && !failedRead {
+                failedRead = true
+                throw MijiaFailure.disconnected
+            }
+            deliveredInventory = true
             let home = payload["home_id"] as? Int ?? 0
             let did = home == 20 ? "1001" : "2001"
             return ["device_info": [["did": did, "name": "示例台灯", "home_id": String(home),

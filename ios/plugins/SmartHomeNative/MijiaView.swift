@@ -290,7 +290,7 @@ struct MijiaView: View {
             } else {
                 VStack(spacing: 0) {
                     header(wide: false)
-                    if state.page == .home {
+                    if state.page == .home || state.page == .expired {
                         tabs(wide: false).padding(.horizontal, 12).padding(.top, 4)
                     }
                     homeContent(wide: false).padding(.horizontal, 12)
@@ -300,16 +300,7 @@ struct MijiaView: View {
     }
 
     @ViewBuilder private func homeContent(wide: Bool) -> some View {
-        if state.page == .expired {
-            HStack(spacing: 8) {
-                Text(MijiaCopy.expired).font(.system(size: 15, weight: .semibold))
-                Spacer(minLength: 0)
-                Button(MijiaCopy.login) { screen.control.scan() }.buttonStyle(WoodButton(primary: true))
-            }
-            .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 52)
-            .padding(2).modifier(WoodPlate())
-            .padding(.top, wide ? 14 : 10)
-        } else if noHomes {
+        if noHomes && state.load != .failed {
             Button(MijiaCopy.openMijia, action: screen.openMijia)
                 .buttonStyle(WoodButton(primary: true, stretched: true))
                 .padding(.horizontal, 28)
@@ -320,6 +311,16 @@ struct MijiaView: View {
         } else {
             deviceList(wide: wide)
         }
+    }
+
+    private var expiredBanner: some View {
+        HStack(spacing: 8) {
+            Text(MijiaCopy.expired).font(.system(size: 15, weight: .semibold))
+            Spacer(minLength: 0)
+            Button(MijiaCopy.login) { screen.control.scan() }.buttonStyle(WoodButton(primary: true))
+        }
+        .padding(.leading, 12).padding(.trailing, 6).frame(minHeight: 52)
+        .padding(2).modifier(WoodPlate())
     }
 
     private func header(wide: Bool) -> some View {
@@ -428,8 +429,18 @@ struct MijiaView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if state.load == .failed {
-                        Button(MijiaCopy.refresh) { screen.control.refresh() }.buttonStyle(WoodButton())
+                    if state.page == .expired {
+                        expiredBanner
+                    } else if state.load == .failed {
+                        let blank = groups.isEmpty
+                        HStack(spacing: 0) {
+                            if blank { Spacer(minLength: 0) }
+                            Button(MijiaCopy.refresh) { screen.control.refresh() }
+                                .buttonStyle(WoodButton(fullWidth: true))
+                                .frame(width: blank ? 150 : nil)
+                            if blank { Spacer(minLength: 0) }
+                        }
+                        .padding(.top, blank ? 140 : 0)
                     }
                     ForEach(groups) { group in
                         VStack(alignment: .leading, spacing: 5) {
@@ -448,6 +459,8 @@ struct MijiaView: View {
                                 } else {
                                     ForEach(devices) { device in
                                         deviceRow(device, home: state.inventory?.home.id ?? "")
+                                            .disabled(state.page == .expired)
+                                            .allowsHitTesting(state.page != .expired)
                                             .overlay(alignment: .top) {
                                                 if device.id != devices.first?.id { RowSeparator() }
                                             }
@@ -463,6 +476,8 @@ struct MijiaView: View {
             }
             .onChange(of: scrollRequest) { _ in if let room { proxy.scrollTo(room, anchor: .top) } }
             .onChange(of: state.selected?.id) { _ in proxy.scrollTo("list-start", anchor: .top) }
+            .onChange(of: state.page) { if $0 == .expired { proxy.scrollTo("list-start", anchor: .top) } }
+            .onChange(of: state.load) { if $0 == .failed { proxy.scrollTo("list-start", anchor: .top) } }
         }
     }
 
@@ -472,17 +487,21 @@ struct MijiaView: View {
         #else
         let status: String? = nil
         #endif
+        return Self.deviceRow(device, status: status)
+    }
+
+    static func deviceRow(_ device: MijiaDevice, status: String?) -> some View {
         let offline = device.online == false
         return HStack(spacing: 10) {
             Group {
                 if status == MijiaCopy.executing {
                     ActivityRing().frame(width: 14, height: 14)
-                } else if status == MijiaCopy.unknown {
-                    Color.clear
-                } else {
+                } else if status != MijiaCopy.unknown, let powered = device.powered {
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(device.powered == true ? Wood.accent : Wood.sunken)
+                        .fill(powered ? Wood.accent : Wood.sunken)
                         .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Wood.outline, lineWidth: 1.5))
+                } else {
+                    Color.clear
                 }
             }.frame(width: 10, height: 10).accessibilityHidden(true)
             Text(device.name.isEmpty || device.name == device.model ? MijiaCopy.device : device.name)
@@ -504,7 +523,7 @@ struct MijiaView: View {
         .accessibilityIdentifier("mijia-device")
     }
 
-    private func statusBadge(_ caption: String, highlighted: Bool = false) -> some View {
+    private static func statusBadge(_ caption: String, highlighted: Bool = false) -> some View {
         Text(caption).font(.system(size: 12, weight: .bold))
             .foregroundStyle(highlighted ? Wood.onAccent : Wood.muted)
             .padding(.horizontal, 10.5).padding(.vertical, 5.5)
@@ -538,7 +557,8 @@ struct MijiaView: View {
         case .houses:
             let top = houseTitleTop(wide: wide) + 44 + 10
             let bottom = max(0, (wide ? 25 : 44) - canvas.safeAreaInsets.bottom)
-            MijiaScroll(vertical: true) {
+            let contentHeight = CGFloat(state.homes.count * 48)
+            MijiaScroll(vertical: true, houseHeight: contentHeight) {
                 VStack(spacing: 0) {
                     ForEach(state.homes) { item in
                         houseRow(item)
@@ -548,7 +568,7 @@ struct MijiaView: View {
                     }
                 }
             }
-            .frame(height: min(CGFloat(state.homes.count * 48), max(48, canvas.size.height - top - bottom - 4)))
+            .frame(height: min(contentHeight, max(48, canvas.size.height - top - bottom - 4)))
             .accessibilityLabel(MijiaCopy.switchHouse)
             .padding(2).frame(width: 238).modifier(WoodPlate(soft: .card))
             .overlay(alignment: .topLeading) {
@@ -691,37 +711,66 @@ private struct ActivityRing: View {
     }
 }
 
-private struct MijiaScrollBounds: PreferenceKey {
-    static var defaultValue = CGRect.zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
-}
-
 private struct MijiaScroll<Content: View>: View {
     let vertical: Bool
+    var houseHeight: CGFloat? = nil
     @ViewBuilder let content: () -> Content
     @State private var bounds = CGRect.zero
     @Namespace private var coordinateSpace
 
     var body: some View {
         GeometryReader { viewport in
+            let space = coordinateSpace
+            let end = vertical ? bounds.minY + (houseHeight ?? bounds.height) : bounds.maxX
+            let visible = vertical ? viewport.size.height : viewport.size.width
             ScrollView(vertical ? .vertical : .horizontal, showsIndicators: false) {
-                content().background {
-                    GeometryReader { area in
-                        Color.clear.preference(key: MijiaScrollBounds.self,
-                            value: area.frame(in: .named(coordinateSpace)))
-                    }
-                }
+                // Measure each scroll's own content, including movement after rotation.
+                // Fixed-height house rows have a known extent even on the first layout.
+                content()
+                    .frame(height: houseHeight)
+                    .onGeometryChange(for: CGRect.self) { area in
+                        area.frame(in: .named(space))
+                    } action: { bounds = $0 }
             }
+            .frame(width: viewport.size.width, height: viewport.size.height)
             .coordinateSpace(name: coordinateSpace)
-            .onPreferenceChange(MijiaScrollBounds.self) { bounds = $0 }
             .overlay(alignment: vertical ? .top : .leading) {
-                if (vertical ? bounds.minY : bounds.minX) < -2 { edge(leading: true) }
+                if houseHeight == nil && (vertical ? bounds.minY : bounds.minX) < -2 {
+                    edge(leading: true)
+                }
             }
             .overlay(alignment: vertical ? .bottom : .trailing) {
-                if vertical ? (bounds.maxY > viewport.size.height + 2) : (bounds.maxX > viewport.size.width + 2) {
-                    edge(leading: false)
+                if end > visible + (houseHeight == nil ? 2 : 0.5) {
+                    trailingHint
+                        #if targetEnvironment(simulator)
+                        .onAppear { MijiaFixtureTrace.record(houseHeight == nil ? "rooms-hint-shown" : "houses-hint-shown") }
+                        .onDisappear { MijiaFixtureTrace.record(houseHeight == nil ? "rooms-hint-hidden" : "houses-hint-hidden") }
+                        #endif
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var trailingHint: some View {
+        if houseHeight != nil {
+            LinearGradient(stops: [
+                .init(color: Wood.surface.opacity(0), location: 0),
+                .init(color: Wood.surface, location: 0.72),
+                .init(color: Wood.surface, location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: 40)
+            .overlay(alignment: .bottom) {
+                Path { path in
+                    path.move(to: CGPoint(x: 3, y: 5.2))
+                    path.addLine(to: CGPoint(x: 7, y: 9.2))
+                    path.addLine(to: CGPoint(x: 11, y: 5.2))
+                }
+                .stroke(Wood.ink, style: StrokeStyle(lineWidth: 2, lineCap: .square))
+                .frame(width: 14, height: 14).padding(.bottom, 3)
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            edge(leading: false)
         }
     }
 

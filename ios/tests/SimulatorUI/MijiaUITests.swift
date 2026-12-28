@@ -224,6 +224,19 @@ final class MijiaUITests: XCTestCase {
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
     }
 
+    @MainActor private func waitForHit(_ element: XCUIElement) {
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 6), .completed)
+    }
+
+    @MainActor private func reopenList(_ app: XCUIApplication, mode: String) {
+        app.terminate()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment["SMARTHOME_I1_MODE"] = mode
+        app.launch()
+        XCTAssertTrue(device("离线", in: app).waitForExistence(timeout: 12))
+    }
+
     @MainActor func testSupplementalViews() {
         // The same isolated domain survives these relaunches. Login and refresh use real controls.
         let app = launch(mode: "review-single")
@@ -253,6 +266,10 @@ final class MijiaUITests: XCTestCase {
         turnLandscape(app)
         XCTAssertTrue(app.buttons[long].exists)
         saveScreenshot("i1-extra-house-menu-landscape")
+        trace("houses-scroll-start")
+        app.buttons["示例住宅3"].swipeUp()
+        waitForHit(app.buttons["示例住宅8"])
+        trace("houses-last-visible")
         touch(picker, in: app)
         XCTAssertFalse(app.buttons[long].exists)
 
@@ -262,15 +279,65 @@ final class MijiaUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["刷新设备"].waitForExistence(timeout: 12))
         saveScreenshot("i1-extra-refresh")
+        let retry = app.buttons["刷新设备"].firstMatch
+        XCTAssertEqual(retry.frame.width, 150, accuracy: 1)
+        XCTAssertEqual(retry.frame.height, 44, accuracy: 1)
+        XCTAssertEqual(retry.frame.midX, app.frame.midX, accuracy: 1)
+        XCTAssertEqual(retry.frame.minY, 303, accuracy: 1)
+        turnLandscape(app)
+        _ = settledLandscape()
+        XCTAssertEqual(retry.frame.width, 150, accuracy: 1)
+        XCTAssertEqual(retry.frame.minY, 154, accuracy: 1)
+        XCTAssertEqual(retry.frame.midX, app.frame.midX - 5, accuracy: 1)
+        trace("retry-landscape-centered")
         touch("刷新设备", in: app)
         XCTAssertTrue(device("示例台灯", in: app).waitForExistence(timeout: 8))
 
         app.terminate()
+        XCUIDevice.shared.orientation = .portrait
         app.launchEnvironment["SMARTHOME_I1_MODE"] = "review-expired"
         app.launch()
         XCTAssertTrue(app.staticTexts["登录过期"].waitForExistence(timeout: 12))
         XCTAssertTrue(app.buttons["登录"].exists)
         saveScreenshot("i1-extra-expired")
+
+        reopenList(app, mode: "review-offline-list")
+        touch("更多", in: app)
+        touch("刷新设备", in: app)
+        XCTAssertFalse(app.buttons["退出登录"].exists)
+        let cachedRetry = app.buttons["刷新设备"].firstMatch
+        XCTAssertTrue(cachedRetry.waitForExistence(timeout: 8))
+        XCTAssertEqual(cachedRetry.frame.width, app.frame.width - 24, accuracy: 1)
+        XCTAssertEqual(cachedRetry.frame.minY, 163, accuracy: 1)
+        XCTAssertTrue(device("离线", in: app).exists)
+        saveScreenshot("i1-extra-offline-list")
+
+        reopenList(app, mode: "review-expired-list")
+        touch("更多", in: app)
+        touch("刷新设备", in: app)
+        XCTAssertTrue(app.staticTexts["登录过期"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[long].exists)
+        XCTAssertTrue(app.buttons["示例书房"].exists)
+        XCTAssertTrue(device("离线", in: app).exists)
+        XCTAssertFalse(app.buttons["mijia-device"].exists)
+        saveScreenshot("i1-extra-expired-list")
+        touch("登录", in: app)
+        XCTAssertTrue(app.buttons["保存到相册"].waitForExistence(timeout: 8))
+        touch("返回", in: app)
+        XCTAssertTrue(app.staticTexts["登录过期"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[long].exists)
+        XCTAssertTrue(app.buttons["示例书房"].exists)
+        XCTAssertTrue(device("离线", in: app).exists)
+        XCTAssertFalse(app.buttons["mijia-device"].exists)
+        saveScreenshot("i1-extra-expired-return")
+
+        reopenList(app, mode: "review-rooms")
+        waitForHit(app.buttons["示例房间2"])
+        saveScreenshot("i1-extra-room-overflow")
+        trace("rooms-scroll-start")
+        app.buttons["示例房间2"].swipeLeft()
+        waitForHit(app.buttons["示例房间6"])
+        trace("rooms-last-visible")
     }
 
     @MainActor func testApprovedCodeFailure() {

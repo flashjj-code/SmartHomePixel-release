@@ -27,7 +27,8 @@ final class MijiaControl {
     private var task: Task<Void, Never>?
     private var ticket: MijiaTicket?
     private var deadline: ContinuousClock.Instant?
-    private var scanOrigin: Page = .login
+    // Only the signed-out or expired presentation can be a scan return target.
+    private var scanOrigin = State()
     private var active = true
     private var online = true
     private var attached = false
@@ -75,7 +76,7 @@ final class MijiaControl {
         deadline = nil
         if state.cleanupPhoto { state.cleanupPhoto = false }
         if state.page == .scan {
-            state = State(page: scanOrigin)
+            restoreScanOrigin()
         }
     }
 
@@ -133,7 +134,7 @@ final class MijiaControl {
     func scan() {
         guard !needsRecovery else { return }
         guard state.page == .login || state.page == .expired || state.page == .scan else { return }
-        if state.page != .scan { scanOrigin = state.page }
+        if state.page != .scan { scanOrigin = state }
         let id = stop()
         ticket = nil
         deadline = nil
@@ -162,7 +163,12 @@ final class MijiaControl {
         _ = stop()
         ticket = nil
         deadline = nil
-        state = State(page: scanOrigin)
+        restoreScanOrigin()
+    }
+
+    private func restoreScanOrigin() {
+        state = scanOrigin
+        scanOrigin = State()
     }
 
     func savePhoto(_ write: @escaping (URL, @escaping () throws -> Void) async throws -> Void) {
@@ -204,11 +210,13 @@ final class MijiaControl {
                 try await foreground(id, until: end)
                 let result = try await api.exchange(reply, base: ticket.base)
                 try await foreground(id, until: end)
+                // A write may partially succeed. Never go back to a former account after exchange.
+                scanOrigin = State()
+                cached.removeAll()
                 try vault.save(result)
                 credentials = result
                 needsRecovery = false
                 renewalAttempted = false
-                cached.removeAll()
                 self.ticket = nil
                 self.deadline = nil
                 state = State(page: .home, cleanupPhoto: true)
@@ -249,6 +257,7 @@ final class MijiaControl {
         }
         _ = stop()
         credentials = nil
+        scanOrigin = State()
         ticket = nil
         deadline = nil
         cached.removeAll()
@@ -324,6 +333,7 @@ final class MijiaControl {
                 var updated = inventory
                 do { updated = try await reader.readLampStates(inventory) }
                 catch MijiaFailure.auth { throw MijiaFailure.auth }
+                catch MijiaFailure.revoked { throw MijiaFailure.revoked }
                 catch MijiaFailure.limited { throw MijiaFailure.limited }
                 catch { try current(id); report(error) }
                 try current(id)
@@ -356,10 +366,11 @@ final class MijiaControl {
         do { updated = try await api.renew(session) }
         catch MijiaFailure.rejected { throw MijiaFailure.auth }
         try current(id)
+        guard let account = session["userId"], updated["userId"] == account else { throw MijiaFailure.auth }
         try vault.save(updated)
         credentials = updated
         renewalAttempted = true
-        state.load = .failed
+        refresh()
     }
 
     private func fail(_ error: Error, id: UUID) {
@@ -369,7 +380,12 @@ final class MijiaControl {
             logout(expired: true)
             return
         case .auth:
-            state = State(page: .expired, diagnostic: error as? MijiaFailure)
+            _ = stop()
+            credentials = nil
+            cached.removeAll()
+            let selected = state.selected
+            state = State(page: .expired, homes: selected.map { [$0] } ?? [],
+                          selected: selected, inventory: state.inventory, diagnostic: .auth)
             return
         case .limited:
             retryAt = .now + .seconds(backoff)
