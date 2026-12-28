@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class MijiaUITests: XCTestCase {
     @MainActor private var target: XCUIApplication?
@@ -96,15 +97,19 @@ final class MijiaUITests: XCTestCase {
             trace("scan-foreground")
         }
         if reminder { trace("reminder-query") }
-        // An already visible reminder can expire during two consecutive XCTest polling cycles.
         if reminder && button.exists {
             XCTAssertTrue(button.exists, name)
         } else {
             XCTAssertTrue(button.waitForExistence(timeout: timeout), name)
         }
         if reminder { trace("reminder-visible") }
-        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
-        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: timeout), .completed, name)
+        // Sample the same hit condition now instead of waiting for the first periodic poll.
+        if reminder && button.isHittable {
+            XCTAssertTrue(button.isHittable, name)
+        } else {
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: timeout), .completed, name)
+        }
         if reminder { trace("reminder-hittable") }
         if scan {
             XCTAssertTrue(button.isEnabled, name)
@@ -120,8 +125,31 @@ final class MijiaUITests: XCTestCase {
         }
     }
 
+    @MainActor private func settledLandscape() -> XCUIScreenshot {
+        // The accessibility frame rotates before the compositor finishes. Compare
+        // captured pixels, not PNG metadata, and attach the original settled frame.
+        let end = ProcessInfo.processInfo.systemUptime + 6
+        var shot = XCUIScreen.main.screenshot()
+        var stableSince = ProcessInfo.processInfo.systemUptime
+        repeat {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            let next = XCUIScreen.main.screenshot()
+            let now = ProcessInfo.processInfo.systemUptime
+            if let a = shot.image.cgImage?.dataProvider?.data,
+               let b = next.image.cgImage?.dataProvider?.data, CFEqual(a, b) {
+                if now - stableSince >= 0.5 { return next }
+            } else {
+                stableSince = now
+            }
+            shot = next
+        } while ProcessInfo.processInfo.systemUptime < end
+        XCTFail("Landscape frame did not settle")
+        return shot
+    }
+
     @MainActor private func saveScreenshot(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let shot = name.hasSuffix("-landscape") ? settledLandscape() : XCUIScreen.main.screenshot()
+        let image = XCTAttachment(screenshot: shot)
         image.name = name
         image.lifetime = .keepAlways
         add(image)
