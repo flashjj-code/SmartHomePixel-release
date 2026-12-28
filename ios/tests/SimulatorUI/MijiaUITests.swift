@@ -238,6 +238,66 @@ final class MijiaUITests: XCTestCase {
         XCTAssertTrue(device("离线", in: app).waitForExistence(timeout: 12))
     }
 
+    @MainActor func testDeviceConfirmation() {
+        let app = launch(mode: "review-device")
+        signIn(app)
+        let row = app.buttons["mijia-device"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        XCTAssertTrue(row.label.contains("未核对"))
+        touch("mijia-device", in: app)
+        let question = app.staticTexts["是「示例台灯」吗？"]
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["在哪个房间？"].exists)
+        XCTAssertTrue(app.buttons["示例客厅"].isSelected)
+        XCTAssertFalse(app.buttons["更多"].exists)
+        saveScreenshot("i1-review-card-portrait")
+        touch("不是", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertTrue(row.label.contains("未核对"))
+        touch("mijia-device", in: app)
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        touch("示例书房", in: app)
+        turnLandscape(app)
+        XCTAssertTrue(app.buttons["示例书房"].isSelected)
+        saveScreenshot("i1-review-card-landscape")
+        touch("是这台", in: app)
+        XCTAssertFalse(question.exists)
+        XCTAssertTrue(app.buttons["示例台灯"].waitForExistence(timeout: 6))
+        touch("关闭", in: app)
+        XCTAssertTrue(device("示例台灯", in: app).waitForExistence(timeout: 6))
+        XCTAssertFalse(device("未核对", in: app).exists)
+        app.terminate()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        let restored = device("示例台灯", in: app)
+        XCTAssertTrue(restored.waitForExistence(timeout: 12))
+        XCTAssertFalse(device("未核对", in: app).exists)
+        XCTAssertGreaterThan(restored.frame.minY, app.staticTexts["示例书房"].firstMatch.frame.maxY)
+        touch("mijia-device", in: app)
+        touch("示例台灯", in: app)
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["示例书房"].isSelected)
+        touch("不是", in: app)
+        XCTAssertTrue(device("未核对", in: app).waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(device("未核对", in: app).waitForExistence(timeout: 12))
+        // Reconfirm after the cold revocation before accessing the real control card.
+        XCTAssertFalse(app.buttons["mijia-switch-202"].exists)
+        touch("mijia-device", in: app)
+        touch("是这台", in: app)
+        let power = app.buttons["mijia-switch-202"].firstMatch
+        let ready = NSPredicate(format: "enabled == true AND hittable == true AND value == %@", "开启")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:ready,object:power)],
+                                       timeout:8), .completed)
+        power.tap()
+        let off = NSPredicate(format: "enabled == true AND value == %@", "关闭")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:off,object:power)],
+                                       timeout:8), .completed)
+        touch("关闭", in:app)
+        XCTAssertEqual(app.buttons["mijia-switch-202"].firstMatch.value as? String, "关闭")
+    }
+
     @MainActor func testSupplementalViews() {
         // The same isolated domain survives these relaunches. Login and refresh use real controls.
         let app = launch(mode: "review-single")

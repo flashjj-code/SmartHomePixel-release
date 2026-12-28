@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           native=ios/plugins/SmartHomeNative
-          swiftc -swift-version 5 -o "$RUNNER_TEMP/i1-checks" "$native/MijiaWire.swift" "$native/MijiaVault.swift" "$native/MijiaInventory.swift" "$native/MijiaControl.swift" ios/tests/MijiaChecks.swift
+          swiftc -swift-version 5 -o "$RUNNER_TEMP/i1-checks" "$native/MijiaWire.swift" "$native/MijiaVault.swift" "$native/MijiaInventory.swift" "$native/MijiaControl.swift" "$native/MijiaConfirmation.swift" "$native/MijiaProperty.swift" "$native/MijiaCatalogData.swift" "$native/MijiaCommands.swift" "$native/MijiaCopy.swift" ios/tests/MijiaChecks.swift ios/tests/MijiaPropertyChecks.swift
           "$RUNNER_TEMP/i1-checks"
           python3 tools/test_m5_native_contract.py
       - name: Download official Godot 4.8 editor, templates, and source

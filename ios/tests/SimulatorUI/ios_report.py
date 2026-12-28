@@ -25,6 +25,10 @@ scroll = destination.parent / "scroll"
 scroll.mkdir(exist_ok=True)
 endpoints = {"i1-scroll-houses-end-landscape", "i1-scroll-rooms-end"}
 scrolled = []
+review = destination.parent / "review"
+review.mkdir(exist_ok=True)
+cards = {"i1-review-card-portrait", "i1-review-card-landscape"}
+reviewed = []
 
 
 def attachments(value):
@@ -72,7 +76,8 @@ for attachment in attachments(manifest):
     base = Path(name).stem.split("_", 1)[0]
     additional = suffix == ".png" and base in expected
     endpoint = suffix == ".png" and base in endpoints
-    if not (formal or detail or additional or endpoint):
+    card = suffix == ".png" and base in cards
+    if not (formal or detail or additional or endpoint or card):
         continue
     safe_name = Path(name).name
     if not safe_name.endswith(suffix):
@@ -82,6 +87,8 @@ for attachment in attachments(manifest):
         folder, names = supplement, supplemental
     if endpoint:
         folder, names = scroll, scrolled
+    if card:
+        folder, names = review, reviewed
     output = folder / safe_name
     if output.exists():
         raise ValueError("Duplicate named UI evidence")
@@ -94,12 +101,13 @@ for attachment in attachments(manifest):
         shutil.copyfile(path, output)
     names.append(safe_name)
 
-for folder, names in ((destination, index), (evidence, extra), (supplement, supplemental), (scroll, scrolled)):
+for folder, names in ((destination, index), (evidence, extra), (supplement, supplemental),
+                      (scroll, scrolled), (review, reviewed)):
     (folder / "index.json").write_text(json.dumps(sorted(names), indent=2), encoding="utf-8")
 # Preserve missed taps even when a different test has already failed.
 missed = []
 for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
-             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews"):
+             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews", "testDeviceConfirmation"):
     recorded = [event for _, test, event in events if test == case]
     if "reminder-hit" not in recorded:
         missed.append(case)
@@ -117,3 +125,5 @@ if test_status == 0:
         raise ValueError(f"Expected {len(expected)} supplemental screenshots, missing {sorted(expected - actual)}")
     if len(scrolled) != len(endpoints) or {Path(n).stem.split("_", 1)[0] for n in scrolled} != endpoints:
         raise ValueError("Missing or duplicate scroll endpoint evidence")
+    if len(reviewed) != len(cards) or {Path(n).stem.split("_", 1)[0] for n in reviewed} != cards:
+        raise ValueError("Missing or duplicate device confirmation evidence")

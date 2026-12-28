@@ -7,12 +7,18 @@ protocol MijiaStorage: AnyObject {
     func mark(_ value: String) throws
     func logoutBlock() throws -> String?
     func setLogoutBlock(_ value: String?) throws
+    func checkReceipt() throws -> String?
+    func setCheckReceipt(_ value: String?) throws
 }
 
 final class MijiaVault {
     static let fields = ["ua", "deviceId", "pass_o", "passToken", "userId", "cUserId", "ssecurity", "serviceToken", "expireTime"]
     private let store: MijiaStorage
-    init(_ store: MijiaStorage) { self.store = store }
+    let confirmations: MijiaConfirmationStore
+    init(_ store: MijiaStorage) {
+        self.store = store
+        confirmations = MijiaConfirmationStore(store)
+    }
 
     private func verified(_ name: String, _ value: String?) throws {
         try store.put(name, value)
@@ -69,6 +75,7 @@ final class MijiaVault {
                     return nil
                 }
             }
+            try confirmations.clear()
             try mark("ready")
             return nil
         }
@@ -84,6 +91,11 @@ final class MijiaVault {
         guard try store.marker() == "ready", try store.logoutBlock() == nil else { throw MijiaFailure.cleanup }
         let old = try store.get("active")
         guard old == nil || old == "a" || old == "b" else { throw MijiaFailure.storage }
+        if let old, try store.get(old + "userId") == data["userId"] {
+            confirmations.forget()
+        } else {
+            try confirmations.clear()
+        }
         let next = old == "a" ? "b" : "a"
         try clear(keys(next))
         for field in Self.fields { try verified(next + field, data[field]) }
@@ -97,10 +109,37 @@ final class MijiaVault {
         do { try mark("clearing") } catch { markerFailure = error }
         do { try verifyLogoutBlock("clearing") }
         catch { if markerFailure == nil { markerFailure = error } }
+        do { try confirmations.clear() }
+        catch { if markerFailure == nil { markerFailure = error } }
         try clear(["active"] + keys("a") + keys("b"))
         if let markerFailure { throw markerFailure }
         try mark("ready")
         try verifyLogoutBlock(nil)
+    }
+
+    func requireActiveAccount(_ account: String) throws {
+        guard try store.marker() == "ready", try store.logoutBlock() == nil,
+              let slot = try store.get("active"), slot == "a" || slot == "b",
+              try store.get(slot + "userId") == account else { throw MijiaFailure.identity }
+    }
+
+    // Do not invoke load() here: a send check must never perform login recovery.
+    func isCurrentSession(_ session: MijiaSession) throws -> Bool {
+        guard let account = session["userId"] else { return false }
+        try requireActiveAccount(account)
+        guard let slot = try store.get("active"), slot == "a" || slot == "b" else { return false }
+        return try read(slot) == session
+    }
+
+    // Slot name is a random per-confirmation identifier. No reusable request or credentials.
+    func pending(_ grant: UUID) throws -> MijiaPending? {
+        guard let text = try store.get("pending." + grant.uuidString) else { return nil }
+        return try JSONDecoder().decode(MijiaPending.self, from: Data(text.utf8))
+    }
+
+    func savePending(_ record: MijiaPending?, for grant: UUID) throws {
+        let text = try record.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try verified("pending." + grant.uuidString, text)
     }
 
     // Only the ID is retained, in the same non-synchronizing Keychain service.

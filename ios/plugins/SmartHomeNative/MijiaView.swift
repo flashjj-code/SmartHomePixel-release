@@ -82,9 +82,29 @@ struct MijiaView: View {
     @State private var blockUntil = ContinuousClock.now
     @State private var cleanupDismissed = false
     @State private var retryingCleanup = false
+    @State private var pickedRoom: String?
+    @State private var cardHeight: CGFloat = 0
+    @State private var backdropDragged = false
+    @State private var more = false
+    @State private var advanced = false
+    @State private var hold: Task<Void, Never>?
+    @State private var movedOff = false
+    @AccessibilityFocusState private var focusedRow: String?
+    @AccessibilityFocusState private var focusQuestion: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Panel { case houses, menu, save, logout }
     private var state: MijiaControl.State { screen.state }
+    private var commands: MijiaCommands { screen.control.commands }
+    private var selectedControls: MijiaCommands.Device? {
+        guard let card = state.review, card.page == .controls,
+              let device = commands.devices[card.identity.did], !device.unknown else { return nil }
+        return device
+    }
+    private var sideWidth: CGFloat {
+        guard more, let d = selectedControls else { return 0 }
+        return d.fields.contains(where: { $0.isAC || [1231,1260,1285].contains($0.line) }) ? 315 : 236
+    }
     private var showCleanup: Bool { state.page == .cleanup && !cleanupDismissed }
     private var noHomes: Bool { state.page == .home && state.homesResolved && state.homes.isEmpty }
 
@@ -96,9 +116,9 @@ struct MijiaView: View {
                     Wood.background.ignoresSafeArea()
                     page(wide: wide)
                 }
-                .saturation(overlay == .houses ? 0.1 : 1)
-                .allowsHitTesting(overlay == nil && !showCleanup)
-                .accessibilityHidden(overlay != nil || showCleanup)
+                .saturation(overlay == .houses || state.review != nil ? 0.1 : 1)
+                .allowsHitTesting(overlay == nil && !showCleanup && state.review == nil)
+                .accessibilityHidden(overlay != nil || showCleanup || state.review != nil)
                 if state.page == .home, state.homes.count > 1, let selected = state.selected {
                     houseSwitcher(selected.name, wide: wide)
                 }
@@ -119,7 +139,7 @@ struct MijiaView: View {
                             if !retryingCleanup { cleanupDismissed = true }
                         }
                 }
-                if state.cleanupPhoto && overlay == nil {
+                if state.cleanupPhoto && overlay == nil && state.review == nil {
                     Button {
                         #if targetEnvironment(simulator)
                         MijiaFixtureTrace.record("reminder-hit")
@@ -141,7 +161,53 @@ struct MijiaView: View {
                     #endif
                 }
             }
+            .overlayPreferenceValue(ReviewAnchor.self) { anchor in
+                if let request = state.review,
+                   let device = state.inventory?.devices.first(where: { $0.id == request.identity.did }) {
+                    GeometryReader { geometry in
+                        reviewBackdrop
+                        if let anchor {
+                            reviewPanel(request, device: device, row: geometry[anchor], canvas: canvas, wide: wide)
+                        }
+                        if state.saveFailure != nil {
+                            Text(MijiaCopy.saveFailed).font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .modifier(WoodPlate(soft: .panel))
+                                .frame(maxWidth: .infinity).padding(.top, wide ? 14 : 62)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+            }
+            .allowsHitTesting(commands.prompt == nil)
+            .accessibilityHidden(commands.prompt != nil)
+            .overlay {
+                if let prompt = commands.prompt, let list = state.inventory,
+                   let row = list.devices.first(where: { $0.id == prompt.target.identity.did }) {
+                    ZStack { commandDialog(prompt, label: list.displayName(row)) }
+                }
+            }
+            .overlay(alignment: .top) {
+                if let text = commands.notice {
+                    Text(text).font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .modifier(WoodPlate(soft: .panel)).padding(.top, wide ? 14 : 62)
+                        .allowsHitTesting(false)
+                }
+            }
             .foregroundStyle(Wood.ink)
+        }
+        .onChange(of: commands.announcementID) { _ in
+            if let text = commands.announcement { UIAccessibility.post(notification:.announcement, argument:text) }
+        }
+        .onChange(of: commands.notice) { text in
+            if let text { UIAccessibility.post(notification: .announcement, argument: text) }
+        }
+        .onChange(of: commands.prompt?.id) { _ in
+            hold?.cancel()
+            hold = nil
+            movedOff = false
+            blockUntil = .now + .milliseconds(400)
         }
         .onChange(of: state.selected?.id) { _ in
             room = state.selected?.rooms.first?.id
@@ -152,8 +218,27 @@ struct MijiaView: View {
             }
             if room == nil { room = groups.first?.id }
         }
-        .onChange(of: state.load) { value in
-            if value == .loaded { blockUntil = .now + .milliseconds(400) }
+        .onChange(of: state.rowSlots) { _ in
+            if state.page == .home { blockUntil = .now + .milliseconds(400) }
+        }
+        .onChange(of: state.review) { [previous = state.review] current in
+            if previous?.page != current?.page || previous?.identity != current?.identity {
+                blockUntil = .now + .milliseconds(400)
+            }
+            if current == nil { focusedRow = previous?.identity.did }
+            if let current, previous?.page != current.page {
+                more = false
+                advanced = false
+                cardHeight = 0
+                pickedRoom = state.inventory?.devices.first(where: { $0.id == current.identity.did })?.roomID
+                focusQuestion = true
+            }
+        }
+        .task(id: state.saveFailure) {
+            guard let id = state.saveFailure else { return }
+            UIAccessibility.post(notification: .announcement, argument: MijiaCopy.saveFailed)
+            do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
+            screen.control.clearSaveFailure(id)
         }
         .onChange(of: state.page) { _ in
             overlay = nil
@@ -284,8 +369,10 @@ struct MijiaView: View {
                         tabs(wide: true).frame(width: 96).padding(.top, 56)
                     }
                     homeContent(wide: true)
+                        .padding(.leading, state.review == nil ? 0 : 238 + 12 - 96 - 11 + sideWidth)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: state.review != nil)
                 }
-                .padding(.trailing, 117)
+                .padding(.trailing, sideWidth > 0 ? 0 : 117)
                 header(wide: true)
             } else {
                 VStack(spacing: 0) {
@@ -300,13 +387,13 @@ struct MijiaView: View {
     }
 
     @ViewBuilder private func homeContent(wide: Bool) -> some View {
-        if noHomes && state.load != .failed {
+        if noHomes && !state.showsRetry {
             Button(MijiaCopy.openMijia, action: screen.openMijia)
                 .buttonStyle(WoodButton(primary: true, stretched: true))
                 .padding(.horizontal, 28)
                 .padding(.top, (wide ? 14 : 10) + 150)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        } else if state.inventory == nil && state.load == .loading {
+        } else if state.inventory == nil && state.load == .loading && !state.showsRetry {
             loading(MijiaCopy.loading).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             deviceList(wide: wide)
@@ -336,7 +423,7 @@ struct MijiaView: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
-                if state.load == .loading && (state.inventory != nil || noHomes) {
+                if state.showRefreshIndicator {
                     ProgressView().tint(Wood.accent).frame(width: 44, height: 44)
                         .accessibilityLabel(MijiaCopy.refreshing)
                 }
@@ -355,7 +442,7 @@ struct MijiaView: View {
     // Keep a single button in the same position while the dimmed page becomes inert.
     private func houseSwitcher(_ name: String, wide: Bool) -> some View {
         let open = overlay == .houses
-        let interactive = (overlay == nil || open) && !showCleanup
+        let interactive = (overlay == nil || open) && !showCleanup && state.review == nil
         return Button(action: { show(open ? nil : .houses) }) {
             HStack(spacing: 6) {
                 Text(name).font(.system(size: 21, weight: .bold)).lineLimit(1)
@@ -434,13 +521,17 @@ struct MijiaView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if state.page == .expired {
                         expiredBanner
-                    } else if state.load == .failed {
+                    } else if state.showsRetry {
                         let blank = groups.isEmpty
                         HStack(spacing: 0) {
                             if blank { Spacer(minLength: 0) }
-                            Button(MijiaCopy.refresh) { screen.control.refresh() }
+                            Button(state.networkUnavailable ? MijiaCopy.networkUnavailable : MijiaCopy.refresh) {
+                                screen.control.refresh()
+                            }
                                 .buttonStyle(WoodButton(fullWidth: true))
                                 .frame(width: blank ? 150 : nil)
+                                .disabled(state.retryDisabled)
+                                .opacity(state.retryDisabled ? 0.45 : 1)
                             if blank { Spacer(minLength: 0) }
                         }
                         .padding(.top, blank ? 140 : 0)
@@ -462,8 +553,12 @@ struct MijiaView: View {
                                 } else {
                                     ForEach(devices) { device in
                                         deviceRow(device, home: state.inventory?.home.id ?? "")
-                                            .disabled(state.page == .expired)
-                                            .allowsHitTesting(state.page != .expired)
+                                            .id(ReviewRow(id: device.id))
+                                            .anchorPreference(key: ReviewAnchor.self, value: .bounds) {
+                                                state.review?.identity.did == device.id ? $0 : nil
+                                            }
+                                            .disabled(!state.canBrowseRows)
+                                            .allowsHitTesting(state.canBrowseRows)
                                             .overlay(alignment: .top) {
                                                 if device.id != devices.first?.id { RowSeparator() }
                                             }
@@ -478,28 +573,70 @@ struct MijiaView: View {
                 .id("list-start")
             }
             .onChange(of: scrollRequest) { _ in if let room { proxy.scrollTo(room, anchor: .top) } }
+            .onChange(of: state.review) { request in
+                if let request { proxy.scrollTo(ReviewRow(id: request.identity.did)) }
+            }
             .onChange(of: state.selected?.id) { _ in proxy.scrollTo("list-start", anchor: .top) }
             .onChange(of: state.page) { if $0 == .expired { proxy.scrollTo("list-start", anchor: .top) } }
-            .onChange(of: state.load) { if $0 == .failed { proxy.scrollTo("list-start", anchor: .top) } }
+            .onChange(of: state.showsRetry) { retry in
+                if let request = state.review { proxy.scrollTo(ReviewRow(id: request.identity.did)) }
+                else if retry { proxy.scrollTo("list-start", anchor: .top) }
+            }
         }
     }
 
-    private func deviceRow(_ device: MijiaDevice, home: String) -> some View {
+    @ViewBuilder private func deviceRow(_ device: MijiaDevice, home: String) -> some View {
         #if targetEnvironment(simulator)
         let status = screen.simulatedBadge(home, device.id)
         #else
         let status: String? = nil
         #endif
-        return Self.deviceRow(device, status: status)
+        if status == nil && device.online != false && state.page == .home,
+           let inventory = state.inventory, inventory.canIdentify(device) {
+            let label = inventory.displayName(device)
+            let d = device.confirmed ? commands.devices[device.id] : nil
+            let badge = !device.confirmed ? MijiaCopy.unconfirmed : d?.badge
+            HStack(spacing: 0) {
+                Button {
+                    guard .now >= blockUntil, overlay == nil else { return }
+                    pickedRoom = device.roomID
+                    cardHeight = 0
+                    screen.control.beginReview(device.id)
+                } label: {
+                    Self.deviceRow(d?.present(device) ?? device, status: badge, label: label)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mijia-device")
+                .accessibilityLabel(Text(label.full + (badge.map { "，" + $0 } ?? "")))
+                .accessibilityFocused($focusedRow, equals: device.id)
+                if let d, let p = d.quick, d.visible(p), !d.unknown, !d.offline, !d.slow, !d.denied.contains(p.line),
+                   d.value(p) != nil, sideWidth == 0 {
+                    PropertySwitch(screen:screen, device:d, property:p, label:label.full, blockedUntil:blockUntil)
+                        .padding(.trailing, 6)
+                }
+            }
+        } else {
+            Self.deviceRow(device, status: status, label: state.inventory?.displayName(device))
+                .accessibilityFocused($focusedRow, equals: device.id)
+        }
     }
 
-    static func deviceRow(_ device: MijiaDevice, status: String?) -> some View {
+    private static func deviceName(_ label: MijiaDeviceName) -> some View {
+        HStack(spacing: 0) {
+            Text(label.base).lineLimit(1)
+            if !label.suffix.isEmpty { Text(label.suffix).fixedSize(horizontal: true, vertical: false) }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel(Text(label.full))
+    }
+
+    static func deviceRow(_ device: MijiaDevice, status: String?, label: MijiaDeviceName? = nil) -> some View {
         let offline = device.online == false
         return HStack(spacing: 10) {
             Group {
                 if status == MijiaCopy.executing {
                     ActivityRing().frame(width: 14, height: 14)
-                } else if status != MijiaCopy.unknown, let powered = device.powered {
+                } else if status != MijiaCopy.unknown && status != MijiaCopy.unconfirmed, let powered = device.powered {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(powered ? Wood.accent : Wood.sunken)
                         .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Wood.outline, lineWidth: 1.5))
@@ -507,7 +644,10 @@ struct MijiaView: View {
                     Color.clear
                 }
             }.frame(width: 10, height: 10).accessibilityHidden(true)
-            Text(device.name.isEmpty || device.name == device.model ? MijiaCopy.device : device.name)
+            Group {
+                if let label { deviceName(label) }
+                else { Text(device.hasDisplayName ? device.name : MijiaCopy.device) }
+            }
                 .font(.system(size: 15, weight: .semibold)).lineLimit(1)
                 .foregroundStyle(offline ? Wood.muted : Wood.ink)
             Spacer(minLength: 0)
@@ -517,6 +657,10 @@ struct MijiaView: View {
                     .fixedSize()
             } else if status == MijiaCopy.unknown {
                 statusBadge(MijiaCopy.unknown, highlighted: true)
+            } else if status == MijiaCopy.unconfirmed {
+                statusBadge(MijiaCopy.unconfirmed, highlighted: true)
+            } else if let status {
+                statusBadge(status)
             }
             if offline { statusBadge(MijiaCopy.offline) }
         }
@@ -541,6 +685,167 @@ struct MijiaView: View {
             ProgressView().tint(Wood.accent)
             Text(label)
         }.font(.system(size: 14)).frame(maxWidth: .infinity)
+    }
+
+    private func dismissReview() {
+        guard .now >= blockUntil else { return }
+        screen.control.cancelReview()
+    }
+
+    private var reviewBackdrop: some View {
+        ZStack(alignment: .topLeading) {
+            Wood.veil.ignoresSafeArea().contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if hypot(value.translation.width, value.translation.height) > 10 { backdropDragged = true }
+                    }
+                    .onEnded { _ in
+                        if !backdropDragged { dismissReview() }
+                        backdropDragged = false
+                    })
+                .accessibilityHidden(true)
+            Button(action: dismissReview) { Color.clear.frame(width: 44, height: 44) }
+                .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
+        }
+    }
+
+    @ViewBuilder private func reviewPanel(_ request: MijiaReview, device: MijiaDevice,
+                                          row: CGRect, canvas: GeometryProxy, wide: Bool) -> some View {
+        let topEdge = wide ? CGFloat(10) : max(0, 44 - canvas.safeAreaInsets.top)
+        let bottomEdge = canvas.size.height - max(0, (wide ? 25 : 44) - canvas.safeAreaInsets.bottom)
+        let above = row.minY - 6 - topEdge
+        let below = bottomEdge - row.maxY - 6
+        let up = !wide && above > below
+        let limit = wide ? min(355, bottomEdge - topEdge) : max(above, below)
+        let height = wide && sideWidth > 0 ? limit : min(max(44, limit), cardHeight > 0 ? cardHeight + 4 : max(44, limit))
+        let top = wide ? max(topEdge, min(row.midY - 42, bottomEdge - height))
+                       : (up ? row.minY - 6 - height : row.maxY + 6)
+        let d = commands.devices[device.id]
+        Self.deviceRow(d?.present(device) ?? device, status: device.confirmed ? d?.badge : MijiaCopy.unconfirmed,
+                       label: state.inventory?.displayName(device))
+            .frame(width: row.width, height: row.height)
+            .background(Wood.accent.opacity(0.1)).background(Wood.surface)
+            .position(x: row.midX, y: row.midY)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 0) {
+            MijiaScroll(vertical: true, card: true) {
+                reviewContent(request, device: device, wide:wide)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+            }.frame(width:234)
+            if wide && sideWidth > 0, let d = selectedControls {
+                MijiaScroll(vertical: true, card: true) {
+                    PropertyFields(screen:screen, device:d, more:$more, advanced:$advanced,
+                                   side:true, wide:true, blockedUntil:blockUntil)
+                }.frame(width:sideWidth)
+                    .overlay(alignment:.leading) { Rectangle().fill(Wood.outline).frame(width:2) }
+            }
+        }
+        .padding(2).frame(width: 238 + (wide ? sideWidth : 0), height: height)
+        .modifier(WoodPlate(soft: .card))
+        .overlay(alignment: .topLeading) {
+            HousePointer().fill(Wood.outline).frame(width: 18, height: 9)
+                .overlay(alignment: .bottom) {
+                    HousePointer().fill(Wood.surface).frame(width: 14, height: 7).offset(y: 2)
+                }
+                .rotationEffect(.degrees(wide ? 90 : (up ? 180 : 0)))
+                .offset(x: wide ? 232 + sideWidth : 150, y: wide ? min(height - 20, max(20, row.midY - top)) - 4.5
+                        : (up ? height - 1 : -8))
+                .accessibilityHidden(true).allowsHitTesting(false)
+        }
+        .offset(x: wide ? 0 : 8, y: top)
+        .accessibilityAction(.escape) { dismissReview() }
+        .onAppear { focusQuestion = true }
+    }
+
+    @ViewBuilder private func reviewContent(_ request: MijiaReview, device: MijiaDevice, wide: Bool) -> some View {
+        if let list = state.inventory {
+            let label = list.displayName(device)
+            switch request.page {
+            case .conflict:
+                Text(MijiaCopy.duplicateName).font(.system(size: 15.5, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 10)
+                    .accessibilityFocused($focusQuestion)
+            case .controls:
+                if let d = commands.devices[device.id], d.unknown, let record = d.pending {
+                    unknownCard(d,record:record,label:label)
+                } else {
+                VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Button {
+                        guard .now >= blockUntil else { return }
+                        screen.control.revise(request)
+                    } label: {
+                        Self.deviceName(label).font(.system(size: 15.5, weight: .bold))
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(TextButton()).accessibilityLabel(Text(label.full))
+                    .disabled(!screen.control.canRevise(request)).accessibilityFocused($focusQuestion)
+                    Spacer(minLength: 0)
+                    if let d = selectedControls, let p = d.header, d.visible(p) {
+                        PropertySwitch(screen:screen,device:d,property:p,label:label.full,blockedUntil:blockUntil)
+                    }
+                }
+                .padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 2)
+                if let d = selectedControls {
+                    PropertyFields(screen:screen,device:d,more:$more,advanced:$advanced,
+                                   side:false,wide:wide,blockedUntil:blockUntil)
+                }
+                }
+                }
+            case .first, .revise:
+                questions(request, label: label, rooms: list.home.rooms)
+            }
+        }
+    }
+
+    private func questions(_ request: MijiaReview, label: MijiaDeviceName, rooms: [MijiaRoom]) -> some View {
+        let enabled = state.canBrowseRows && state.load == .loaded
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(MijiaCopy.check(label.title)).font(.system(size: 15.5, weight: .bold))
+                .accessibilityLabel(Text(MijiaCopy.check(label.full)))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4).padding(.top, 12).padding(.bottom, 8)
+                .accessibilityAddTraits(.isHeader).accessibilityFocused($focusQuestion)
+            Text(MijiaCopy.whichRoom).font(.system(size: 13.5, weight: .bold))
+                .padding(.horizontal, 4).padding(.bottom, 8)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                ForEach(rooms) { group in
+                    let id = group.id.isEmpty ? nil : group.id
+                    let selected = pickedRoom == id
+                    Button {
+                        guard .now >= blockUntil else { return }
+                        pickedRoom = id
+                    } label: {
+                        Text(group.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                            .foregroundStyle(selected ? Wood.onAccent : Wood.ink)
+                            .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 44)
+                            .background(selected ? Wood.accent : Wood.sunken, in: RoundedRectangle(cornerRadius: 4))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel(Text(group.name))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .disabled(!enabled).opacity(enabled ? 1 : 0.45)
+                }
+            }
+            HStack(spacing: 6) {
+                Button(MijiaCopy.noDevice) {
+                    guard .now >= blockUntil else { return }
+                    screen.control.reject(request)
+                }.buttonStyle(WoodButton(fullWidth: true))
+                Button(MijiaCopy.thisDevice) {
+                    guard .now >= blockUntil else { return }
+                    if screen.control.confirm(request, roomID: pickedRoom) {
+                        room = pickedRoom ?? ""
+                    }
+                }.buttonStyle(WoodButton(primary: true, fullWidth: true))
+                    .disabled(!screen.control.canConfirm(request, roomID: pickedRoom))
+                    .opacity(screen.control.canConfirm(request, roomID: pickedRoom) ? 1 : 0.45)
+            }
+            .padding(.top, 8).padding(.bottom, 4)
+        }
+        .padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 2)
     }
 
     private func show(_ value: Panel?) {
@@ -592,6 +897,8 @@ struct MijiaView: View {
                     if state.page == .cleanup { cleanupDismissed = false }
                     else { screen.control.refresh() }
                 }
+                .disabled(state.networkUnavailable)
+                .opacity(state.networkUnavailable ? 0.45 : 1)
                 menuButton(MijiaCopy.logout) {
                     if state.page == .cleanup { overlay = nil; cleanupDismissed = false }
                     else { overlay = .logout }
@@ -714,9 +1021,19 @@ private struct ActivityRing: View {
     }
 }
 
+private struct ReviewRow: Hashable { let id: String }
+
+private struct ReviewAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 private struct MijiaScroll<Content: View>: View {
     let vertical: Bool
     var houseHeight: CGFloat? = nil
+    var card = false
     @ViewBuilder let content: () -> Content
     @State private var bounds = CGRect.zero
     @Namespace private var coordinateSpace
@@ -738,7 +1055,7 @@ private struct MijiaScroll<Content: View>: View {
             .frame(width: viewport.size.width, height: viewport.size.height)
             .coordinateSpace(name: coordinateSpace)
             .overlay(alignment: vertical ? .top : .leading) {
-                if houseHeight == nil && (vertical ? bounds.minY : bounds.minX) < -2 {
+                if !card && houseHeight == nil && (vertical ? bounds.minY : bounds.minX) < -2 {
                     edge(leading: true)
                 }
             }
@@ -746,8 +1063,8 @@ private struct MijiaScroll<Content: View>: View {
                 if end > visible + (houseHeight == nil ? 2 : 0.5) {
                     trailingHint
                         #if targetEnvironment(simulator)
-                        .onAppear { MijiaFixtureTrace.record(houseHeight == nil ? "rooms-hint-shown" : "houses-hint-shown") }
-                        .onDisappear { MijiaFixtureTrace.record(houseHeight == nil ? "rooms-hint-hidden" : "houses-hint-hidden") }
+                        .onAppear { if !card { MijiaFixtureTrace.record(houseHeight == nil ? "rooms-hint-shown" : "houses-hint-shown") } }
+                        .onDisappear { if !card { MijiaFixtureTrace.record(houseHeight == nil ? "rooms-hint-hidden" : "houses-hint-hidden") } }
                         #endif
                 }
             }
@@ -755,7 +1072,7 @@ private struct MijiaScroll<Content: View>: View {
     }
 
     @ViewBuilder private var trailingHint: some View {
-        if houseHeight != nil {
+        if houseHeight != nil || card {
             LinearGradient(stops: [
                 .init(color: Wood.surface.opacity(0), location: 0),
                 .init(color: Wood.surface, location: 0.72),
@@ -837,6 +1154,356 @@ private struct WoodPlate: ViewModifier {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+    }
+}
+#endif
+#if os(iOS)
+import SwiftUI
+
+private extension MijiaCommands.Device {
+    var badge: String? {
+        if unknown || blocked { return MijiaCopy.unknown }
+        if slow { return MijiaCopy.executing }
+        if offline { return MijiaCopy.offline }
+        if !denied.isEmpty { return "无权限" }
+        if observedOn { return "开着" }
+        if confirmedOffFailure { return "没成功" }
+        return nil
+    }
+    func present(_ row: MijiaDevice) -> MijiaDevice {
+        var displayed = row
+        if let power = header { displayed.powered = value(power).map { $0 == 1 } }
+        if offline || unknown { displayed.powered = nil }
+        return displayed
+    }
+}
+
+private struct PropertySwitch: View {
+    @ObservedObject var screen: MijiaScreen
+    let device: MijiaCommands.Device
+    let property: MijiaProperty
+    let label: String
+    let blockedUntil: ContinuousClock.Instant
+
+    var body: some View {
+        let commands = screen.control.commands
+        let on = device.value(property) == 1
+        let target: Double = on ? 0 : 1
+        let enabled = device.value(property) != nil && commands.available(device,property,target)
+        let acknowledged = device.display[property.line] != nil && device.quietUntil[property.line] != nil
+        Button {
+            guard .now >= blockedUntil else { return }
+            commands.tapSwitch(device,property,target)
+        } label: {
+            RoundedRectangle(cornerRadius:5)
+                .fill(on ? Wood.accent : Wood.sunken)
+                .overlay(alignment:on ? .trailing : .leading) {
+                    RoundedRectangle(cornerRadius:2).fill(Wood.onAccent).frame(width:16,height:16).padding(4)
+                }.overlay { RoundedRectangle(cornerRadius:5).strokeBorder(Wood.outline,lineWidth:2) }
+                .frame(width:40,height:24)
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!enabled)
+        .opacity(enabled || acknowledged || (device.pending != nil && !device.slow && device.pending?.line != property.line) ? 1 : 0.45)
+        .accessibilityLabel(Text(label + (property.isPower ? "开关" : "")))
+        .accessibilityIdentifier("mijia-switch-\(property.line)")
+        .accessibilityValue(Text(device.value(property).map(property.display) ?? MijiaCopy.unknown))
+    }
+}
+
+private struct PropertyFields: View {
+    @ObservedObject var screen: MijiaScreen
+    let device: MijiaCommands.Device
+    @Binding var more: Bool
+    @Binding var advanced: Bool
+    let side: Bool
+    let wide: Bool
+    let blockedUntil: ContinuousClock.Instant
+
+    private func level(_ p: MijiaProperty) -> Int {
+        switch p.line {
+        case 1152,1153,1162,1163,1235,1260,1285,1315,1316,1360: return 0
+        case 1173...1175,1180,1189,1192...1200,1262,1273,1294,1295: return 2
+        case 1178: return 2
+        case 1164...1172,1231,1236,1261,1286,1301,1304,1317,1318,1359,1362...1364: return 1
+        default:
+            if p.isPlugPower || [169,180,192,235,249,1006].contains(p.line) { return 0 }
+            return p.service == 2 || p.wall ? 0 : 1
+        }
+    }
+    private func group(_ p: MijiaProperty) -> String? {
+        switch p.line {
+        case 1180,1189: return "睡眠"
+        case 1192,1193: return "喜好"
+        case 1194,1195: return "冷热"
+        case 1178,1196: return "风"
+        case 1173,1174,1175,1197...1200: return "声音和灯"
+        case 1262,1273,1294,1295: return "音箱"
+        default: return nil
+        }
+    }
+    // M79's relative shortcuts are represented by the existing absolute sliders.
+    private var all: [MijiaProperty] {
+        let order = [1163,1162,1170,1171,1172,1169,1164,1165,1166,1167,1168,
+                     1180,1189,1192,1193,1194,1195,1178,1196,1173,1197,1198,1199,1200,1174,1175,
+                     1236,1231,1273,1262,1295,1294,1304,1301]
+        return device.fields.filter {
+            device.visible($0) && $0 != device.header && ![1320,1321,1322].contains($0.line) && device.name($0) != nil
+        }.sorted {
+            (order.firstIndex(of:$0.line) ?? $0.line) < (order.firstIndex(of:$1.line) ?? $1.line)
+        }
+    }
+    var body: some View {
+        let regular = all.filter { level($0) == 1 }
+        let extra = all.filter { level($0) == 2 }
+        VStack(alignment:.leading,spacing:4) {
+            if !side {
+                rows(all.filter { level($0) == 0 })
+                if !regular.isEmpty || !extra.isEmpty {
+                    Button {
+                        more.toggle()
+                        advanced = false
+                    } label: {
+                        HStack { Text("更多"); Spacer(); Image(systemName:more ? "chevron.up" : "chevron.down") }
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+            if side || (!wide && more) {
+                if side && !extra.isEmpty {
+                    HStack {
+                        Button("更多") { advanced = false }.buttonStyle(WoodButton(primary:!advanced,fullWidth:true))
+                        Button("不常用") { advanced = true }.buttonStyle(WoodButton(primary:advanced,fullWidth:true))
+                    }
+                }
+                if !side || !advanced { rows(regular) }
+                if !extra.isEmpty {
+                    if !side {
+                        Button("不常用") { advanced.toggle() }.buttonStyle(WoodButton(fullWidth:true))
+                    }
+                    if advanced { rows(extra) }
+                }
+            }
+        }
+        .font(.system(size:13.5,weight:.semibold))
+        .padding(.horizontal,6).padding(.bottom,4)
+    }
+
+    private func rows(_ properties: [MijiaProperty]) -> some View {
+        ForEach(properties) { p in
+            if let title = group(p), properties.first(where:{ group($0) == title })?.id == p.id {
+                Text(title).font(.system(size:15.5,weight:.bold)).padding(.top,8)
+            }
+            PropertyField(screen:screen,device:device,property:p,blockedUntil:blockedUntil)
+                .id("\(device.target.grant)-\(device.target.epoch)-\(p.line)")
+        }
+    }
+}
+
+private struct PropertyField: View {
+    @ObservedObject var screen: MijiaScreen
+    let device: MijiaCommands.Device
+    let property: MijiaProperty
+    let blockedUntil: ContinuousClock.Instant
+    @State private var preview: Double?
+    private var commands: MijiaCommands { screen.control.commands }
+    private var name: String { device.name(property) ?? property.label }
+
+    private func button(_ text: String, value: Double, selected: Bool = false) -> some View {
+        let enabled = commands.available(device,property,value)
+        let emergency = property.isHeaterPower && value == 0
+        return Button {
+            guard emergency || .now >= blockedUntil else { return }
+            if property.isSwitch { commands.tapSwitch(device,property,value) }
+            else { commands.requestValue(device,property,value) }
+        } label: {
+            Text(text).font(.system(size:12.5,weight:.semibold))
+                .foregroundStyle(selected ? Wood.onAccent : Wood.ink)
+                .frame(maxWidth:.infinity,minHeight:44)
+                .background(selected ? Wood.accent : Wood.sunken,in:RoundedRectangle(cornerRadius:4))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!enabled)
+            .opacity(emergency || enabled || (device.pending != nil && !device.slow &&
+                device.pending?.line != property.line && device.pending?.temperature == nil) ? 1 : 0.45)
+    }
+
+    var body: some View {
+        let p = property
+        let current = preview ?? device.value(p)
+        if device.denied.contains(p.line) {
+            HStack { Text(name); Spacer(); Text("无权限") }.frame(minHeight:44)
+        } else if p.isSwitch && p.readable {
+            HStack {
+                Text(name)
+                Spacer()
+                PropertySwitch(screen:screen,device:device,property:p,label:name,blockedUntil:blockedUntil)
+            }
+        } else if p.isSwitch {
+            if !p.isPower { Text(name) }
+            HStack(spacing:4) {
+                button("开启",value:1)
+                button("关闭",value:0)
+            }
+            if p.isHeaterPower && device.confirmedOffFailure { Text("没成功") }
+            if p.isHeaterPower && device.observedOn { Text("开着") }
+        } else if p.values != nil {
+            let compact = [1162,1316,1360].contains(p.line)
+            if !compact { Text(name).foregroundStyle(Wood.muted) }
+            let columns = compact ? p.choices.count : min(3,p.choices.count)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:columns),spacing:4) {
+                ForEach(p.choices,id:\.self) { code in
+                    button(p.display(Double(code)),value:Double(code),selected:current == Double(code))
+                }
+            }.accessibilityElement(children:.contain).accessibilityLabel(Text(name))
+        } else {
+            numberControl(p,current)
+        }
+    }
+
+    private func numberControl(_ p: MijiaProperty, _ value: Double?) -> some View {
+        let big = p.unit == "celsius"
+        let enabled = (!p.readable || value != nil) &&
+            (commands.available(device,p,p.minimum) || commands.available(device,p,p.maximum))
+        return VStack(spacing:2) {
+            if !big {
+                HStack {
+                    Text(name)
+                    Spacer()
+                    Text(value.map(p.display) ?? "").monospacedDigit()
+                }
+            }
+            HStack(spacing:4) {
+                step(-1,value:value)
+                if big {
+                    Text(value.map(p.display) ?? "")
+                        .font(.system(size:23,weight:.bold)).monospacedDigit().frame(maxWidth:.infinity)
+                } else if let value, p.maximum > p.minimum {
+                    Slider(value:Binding(get:{ preview ?? value },set:{ next in
+                        preview = next
+                    }), in:p.minimum...p.maximum,step:p.step) { editing in
+                        if !editing, let chosen = preview {
+                            preview = nil
+                            guard .now >= blockedUntil else { return }
+                            if p.readable { commands.requestValue(device,p,chosen) }
+                            else { preview = chosen }
+                        }
+                    }.tint(Wood.accent).accessibilityLabel(Text(name))
+                    .accessibilityAdjustableAction { direction in
+                        let next = value + (direction == .increment ? p.step : -p.step)
+                        guard .now >= blockedUntil, p.accepts(next) else { return }
+                        if p.readable { commands.stage(device,p,next) } else { preview = next }
+                    }
+                    .onDisappear { preview = nil }
+                } else { Spacer() }
+                step(1,value:value)
+            }.frame(minHeight:44)
+            if !p.readable, let chosen = preview {
+                Button("确定") {
+                    guard .now >= blockedUntil else { return }
+                    preview = nil
+                    commands.requestValue(device,p,chosen)
+                }.buttonStyle(WoodButton(fullWidth:true))
+            }
+        }.disabled(!enabled)
+            .opacity(device.draft?.line == p.line || preview != nil || device.slow ||
+                     device.pending?.line == p.line || device.pending?.temperature != nil ||
+                     (!enabled && device.pending == nil && device.quietUntil[p.line] == nil) ? 0.45 : 1)
+    }
+    private func step(_ delta: Double, value: Double?) -> some View {
+        let p = property
+        let next = value.map { $0 + delta * p.step } ?? p.minimum
+        return Button {
+            guard .now >= blockedUntil else { return }
+            if p.readable { commands.stage(device,p,next) } else { preview = next }
+        } label: {
+            Text(delta < 0 ? "−" : "+").frame(width:44,height:44)
+                .background(Wood.sunken,in:RoundedRectangle(cornerRadius:4)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!p.accepts(next) || (value == nil && delta < 0))
+        .accessibilityLabel(Text((delta < 0 ? "降低" : "升高") + name))
+    }
+}
+#endif
+#if os(iOS)
+private extension MijiaView {
+    @ViewBuilder func unknownCard(_ d: MijiaCommands.Device, record: MijiaPending,
+                                  label: MijiaDeviceName) -> some View {
+        if let p = d.unresolved, let name = d.name(p) {
+            let value = record.temperatureOnly ? record.temperature ?? record.value : record.value
+            let answer = p.question(device:label,name:name,value:value)
+            VStack(alignment:.leading,spacing:8) {
+                Text(answer.text).font(.system(size:15.5,weight:.bold))
+                    .fixedSize(horizontal:false,vertical:true)
+                HStack(spacing:6) {
+                    Button(answer.no) { if .now >= blockUntil { commands.answer(d,id:record.id,yes:false) } }
+                        .buttonStyle(WoodButton(fullWidth:true))
+                    Button(answer.yes) { if .now >= blockUntil { commands.answer(d,id:record.id,yes:true) } }
+                        .buttonStyle(WoodButton(fullWidth:true))
+                }
+                if let power = d.fields.first(where:{ $0.canStopUnknown }),
+                   d.visible(power), !(p.isPower && value == 0), commands.available(d,power,0) {
+                    Button("关闭" + label.full) { commands.requestValue(d,power,0) }
+                        .buttonStyle(WoodButton(fullWidth:true)).lineLimit(1).accessibilityLabel(Text("关闭" + label.full))
+                }
+                if record.closeFailed { Text("没成功") }
+            }.padding(10)
+        }
+    }
+
+    @ViewBuilder func commandDialog(_ proof: MijiaPrompt, label: MijiaDeviceName) -> some View {
+        let p = proof.property
+        let name = commands.devices[proof.target.identity.did]?.name(p) ?? p.label
+        let title = p.title(device:label,name:name,value:proof.value)
+        Button {
+            if .now >= blockUntil { commands.cancelPrompt() }
+        } label: {
+            Wood.dialogVeil.ignoresSafeArea().contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
+        VStack(alignment:.leading,spacing:16) {
+            Text(title).font(.system(size:16,weight:.bold)).fixedSize(horizontal:false,vertical:true)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing:6) {
+                Button(MijiaCopy.cancel) {
+                    if .now >= blockUntil { commands.cancelPrompt() }
+                }.buttonStyle(WoodButton(fullWidth:true))
+                if proof.risk == .hold {
+                    Text("按住执行").font(.system(size:15,weight:.bold)).foregroundStyle(Wood.onAccent)
+                        .frame(maxWidth:.infinity,minHeight:44)
+                        .modifier(WoodPlate(fill:Wood.accent,radius:4,step:0))
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance:0).onChanged { drag in
+                            guard .now >= blockUntil, !movedOff else { return }
+                            if hypot(drag.translation.width,drag.translation.height) > 10 {
+                                movedOff = true
+                                hold?.cancel()
+                                commands.cancelHold()
+                                return
+                            }
+                            if hold == nil {
+                                commands.beginHold(proof)
+                                hold = Task { @MainActor in
+                                    do { try await Task.sleep(for:.milliseconds(1200)) } catch { return }
+                                    commands.authorize(proof)
+                                }
+                            }
+                        }.onEnded { _ in
+                            hold?.cancel()
+                            hold = nil
+                            movedOff = false
+                            commands.cancelHold()
+                        })
+                        .onDisappear { hold?.cancel(); commands.cancelHold() }
+                        .accessibilityAddTraits(.isButton)
+                } else {
+                    Button(p.isSwitch ? (proof.value == 1 ? "开启" : "关闭") : "确定") {
+                        if .now >= blockUntil { commands.authorize(proof) }
+                    }.buttonStyle(WoodButton(primary:true,fullWidth:true))
+                }
+            }
+        }
+        .padding(20).frame(maxWidth:300).modifier(WoodPlate(soft:.panel))
+        .frame(maxWidth:.infinity,maxHeight:.infinity).padding(.horizontal,16)
+        .accessibilityAction(.escape) { commands.cancelPrompt() }
     }
 }
 #endif

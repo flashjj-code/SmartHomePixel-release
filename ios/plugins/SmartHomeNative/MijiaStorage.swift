@@ -90,6 +90,24 @@ final class MijiaLocalStorage: MijiaStorage {
         guard let state = String(data: data, encoding: .utf8) else { throw MijiaFailure.storage }
         return state
     }
+
+    // An opaque receipt only. The device and account data never leave the Keychain.
+    func checkReceipt() throws -> String? {
+        let url = try path().deletingLastPathComponent().appendingPathComponent("mijia-check-receipt")
+        do { return try String(contentsOf: url, encoding: .utf8) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+        catch { throw MijiaFailure.locked }
+    }
+
+    func setCheckReceipt(_ value: String?) throws {
+        let url = try path().deletingLastPathComponent().appendingPathComponent("mijia-check-receipt")
+        if let value {
+            try Data(value.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+        } else {
+            do { try FileManager.default.removeItem(at: url) }
+            catch CocoaError.fileNoSuchFile { return }
+        }
+    }
     func mark(_ value: String) throws {
         do {
             try Data(value.utf8).write(to: path(), options: [.atomic, .completeFileProtection])

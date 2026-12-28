@@ -20,6 +20,7 @@ enum MijiaCopy {
     static let emptyRoom = "没有设备"
     static let unassigned = "未分配"
     static let refresh = "刷新设备"
+    static let networkUnavailable = "网络未连接"
     static let refreshing = "正在刷新"
     static let refreshed = "已刷新"
     static let loading = "加载中"
@@ -39,4 +40,75 @@ enum MijiaCopy {
     static let executing = "执行中"
     static let unknown = "结果未知"
     static let device = "设备"
+    static let unconfirmed = "未核对"
+    static let whichRoom = "在哪个房间？"
+    static let noDevice = "不是"
+    static let thisDevice = "是这台"
+    static let duplicateName = "重名，请到米家改名"
+    static let saveFailed = "保存失败"
+    static func check(_ name: String) -> String { "是「\(name)」吗？" }
+
+    struct Question: Equatable {
+        let text: String
+        let no: String
+        let yes: String
+    }
+    enum Change {
+        case option(String), percent(Int), temperature(String), period(String), ring(Int)
+    }
+    private static func quoted(_ value: String) -> String {
+        value.hasPrefix("「") && value.hasSuffix("」") ? value : "「\(value)」"
+    }
+    private static func optionName(_ value: String) -> String {
+        quoted(["低", "中", "高"].contains(value) ? value + "档" : value)
+    }
+    static func confirmOption(_ feature: String, value: String) -> String {
+        "\(feature)改成\(optionName(value))？"
+    }
+    static func confirmFeature(_ device: MijiaDeviceName, _ feature: String, enabled: Bool) -> String {
+        let label = device.duplicate && feature.count >= 6 ? quoted(feature) : feature
+        return (enabled ? "开启" : "关闭") + device.qualifier + label + "？"
+    }
+    static func confirmOption(_ device: MijiaDeviceName, _ feature: String, value: String) -> String {
+        confirmOption(device.qualifier + (device.duplicate && feature.count >= 6 ? quoted(feature) : feature), value: value)
+    }
+    static func confirmPeriod(_ device: MijiaDeviceName, from: String, to: String) -> String {
+        (device.duplicate ? device.full + " " : "") + from + " 到 " + to + " 勿扰？"
+    }
+    static func speakerPrompt(_ device: MijiaDeviceName, execute: Bool) -> String {
+        "让" + (device.duplicate ? device.full : "音箱") + (execute ? "执行？" : "念出来？")
+    }
+    static func commandQuestion(_ device: MijiaDeviceName) -> Question {
+        Question(text: (device.duplicate ? device.full : "音箱") + "执行指令了吗？", no: "没执行", yes: "执行了")
+    }
+    static func question(_ device: MijiaDeviceName, _ feature: String, _ change: Change) -> Question {
+        question(device.full, feature, change)
+    }
+    static func question(_ device: String, _ feature: String, _ change: Change) -> Question {
+        let name = device + (feature.count >= 6 ? quoted(feature) : feature)
+        let value: String
+        switch change {
+        case .option(let option):
+            value = optionName(option)
+        case .percent(let percent): value = " \(percent)% "
+        case .period(let period): value = " \(period) "
+        case .temperature(let number):
+            return Question(text: "\(device)调到 \(number)°C 了吗？", no: "没调到", yes: "调到了")
+        case .ring(let number):
+            return Question(text: "\(device)闹钟铃声换成 \(number) 号了吗？", no: "没换", yes: "换了")
+        }
+        return Question(text: "\(name)改成\(value)了吗？", no: "没改", yes: "改了")
+    }
+}
+
+// Provisional M82 P 2.3 presentation only. A reported None (3) has no selection.
+enum MijiaPurifierMode: Int, CaseIterable {
+    case auto = 0, sleep = 1, strong = 2
+    var title: String {
+        switch self {
+        case .auto: return "自动"
+        case .sleep: return "睡眠"
+        case .strong: return "强劲"
+        }
+    }
 }

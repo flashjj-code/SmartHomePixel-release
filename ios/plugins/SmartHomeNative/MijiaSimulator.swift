@@ -2,7 +2,20 @@
 import Foundation
 
 @MainActor
-final class MijiaSimulator: MijiaAPI {
+final class MijiaSimulator: MijiaSyntheticTransport {
+    private var written = [String: Any]()
+    private func address(_ row: JSON) throws -> String {
+        guard let service = number(row["siid"]), let field = number(row["piid"]) else { throw MijiaFailure.invalid }
+        return try identifier(row["did"]) + "/\(service)/\(field)"
+    }
+    func submit(_ delivery: MijiaDelivery, session: MijiaSession) async throws -> JSON {
+        guard enabled else { throw MijiaFailure.disconnected }
+        let body = try delivery.consumeSynthetic(session)
+        guard var row = (body["params"] as? [JSON])?.first else { throw MijiaFailure.invalid }
+        written[try address(row)] = row.removeValue(forKey: "value")
+        row["code"] = 0
+        return ["code":0, "result":[row]]
+    }
     let enabled: Bool
     let mode: String
     private var startCount = 0
@@ -41,6 +54,11 @@ final class MijiaSimulator: MijiaAPI {
         switch api {
         case .homes:
             if mode == "empty" { return ["homelist": [JSON]()] }
+            if mode == "review-device" {
+                let rooms: [JSON] = [["id": "401", "name": "示例客厅", "dids": ["2001"]],
+                                     ["id": "402", "name": "示例书房"]]
+                return ["homelist": [["id": "40", "uid": "100", "name": "示例屋", "roomlist": rooms]]]
+            }
             if mode == "review-expired" { throw MijiaFailure.auth }
             if deliveredInventory {
                 if mode == "review-expired-list" { throw MijiaFailure.auth }
@@ -85,8 +103,18 @@ final class MijiaSimulator: MijiaAPI {
                 "isOnline": home != 30, "model": "cuco.light.sl4", "spec_type": "urn:miot-spec-v2:device:light:0000A001:cuco-sl4:1"]]]
         case .properties:
             let rows = payload["params"] as? [JSON] ?? []
-            return rows.map { row -> JSON in
-                ["did": row["did"] ?? "", "siid": 2, "piid": 1, "code": 0, "value": true]
+            return try rows.map { row -> JSON in
+                var result = row
+                result["code"] = 0
+                let key = try address(row)
+                if let value = written[key] { result["value"] = value }
+                else if number(row["siid"]) == 2 && number(row["piid"]) == 1 { result["value"] = true }
+                else if let p = MijiaCatalog.properties.first(where: {
+                    $0.model == "cuco.light.sl4" && $0.service == number(row["siid"]) && $0.field == number(row["piid"])
+                }) {
+                    result["value"] = try p.wireValue(p.values?.first.map(Double.init) ?? p.minimum)
+                }
+                return result
             }
         }
     }
@@ -141,5 +169,7 @@ final class MijiaSimulatorStorage: MijiaStorage {
     func mark(_ value: String) throws { defaults.set(value, forKey: "installation") }
     func logoutBlock() throws -> String? { defaults.string(forKey: "logout-block") }
     func setLogoutBlock(_ value: String?) throws { defaults.set(value, forKey: "logout-block") }
+    func checkReceipt() throws -> String? { defaults.string(forKey: "check-receipt") }
+    func setCheckReceipt(_ value: String?) throws { defaults.set(value, forKey: "check-receipt") }
 }
 #endif

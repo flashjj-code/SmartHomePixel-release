@@ -34,13 +34,18 @@ struct MijiaDevice: Identifiable, Equatable {
     let model: String?
     let specType: String?
     let parentID: String?
-    let roomID: String?
+    var roomID: String?
     let online: Bool?
     var powered: Bool?
+    var confirmed = false
+    var part: String?
+    var channelID: String?
+    var controlRestricted = false
 
     var specVersion: Int? {
         guard let parts = specType?.split(separator: ":", omittingEmptySubsequences: false),
-              parts.count == 7, parts[0...2] == ["urn", "miot-spec-v2", "device"],
+              (parts.count == 7 || (parts.count == 8 && parts[7].count == 8 && parts[7].allSatisfy(\.isHexDigit))),
+              parts[0...2] == ["urn", "miot-spec-v2", "device"],
               parts[3...5].allSatisfy({ !$0.isEmpty }) else { return nil }
         return Int(parts[6])
     }
@@ -123,9 +128,26 @@ struct MijiaInventoryReader {
                     if raw is NSNull || raw as? String == "" || number(raw) == 0 || raw as? String == "0" { return nil }
                     return try identifier(raw)
                 }
-                let device = MijiaDevice(id: did, name: row["name"] as? String ?? "",
+                var device = MijiaDevice(id: did, name: row["name"] as? String ?? "",
                     model: row["model"] as? String, specType: row["spec_type"] as? String, parentID: parent,
                     roomID: rooms.count == 1 ? rooms.first : nil, online: row["isOnline"] as? Bool)
+                func validFlag(_ key: String, _ expected: Bool) -> Bool {
+                    guard let value = row[key] else { return true }
+                    guard let flag = value as? NSNumber, String(cString:flag.objCType) == "c" else { return false }
+                    return flag.boolValue == expected
+                }
+                device.controlRestricted = rooms.count > 1 || !validFlag("isOnline",true) ||
+                    !validFlag("canControl",true) || !validFlag("readOnly",false) ||
+                    !validFlag("requiresAuthentication",false)
+                // Never derive a label or physical channel from a DID suffix or array index.
+                if let channel = row["channel_id"], !(channel is NSNull) {
+                    device.channelID = try identifier(channel)
+                }
+                let labels = Set(["channel_name", "button_name"].compactMap {
+                    (row[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                }.filter { !$0.isEmpty && !$0.allSatisfy(\.isNumber) && $0 != did &&
+                           $0 != parent && $0 != device.model && $0 != device.channelID })
+                if labels.count == 1 { device.part = labels.first }
                 if let existing = byID[did] {
                     guard existing == device else { throw MijiaFailure.identity }
                     continue

@@ -59,7 +59,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sen
 }
 
 @MainActor
-final class MijiaCloud: MijiaAPI {
+final class MijiaCloud: MijiaPropertyTransport {
     private let account = "https://account.xiaomi.com"
     private let ua = "Android-12-7.0.0-Xiaomi-MIUI-MiHome-9.0.0"
 
@@ -86,7 +86,9 @@ final class MijiaCloud: MijiaAPI {
             request.setValue("ENCRYPT-RC4", forHTTPHeaderField: "miot-encrypt-algorithm")
             request.setValue("PROTOCAL-HTTP2", forHTTPHeaderField: "x-xiaomi-protocal-flag-cli")
         }
-        let client = URLSession(configuration: config(), delegate: NoRedirect(), delegateQueue: nil)
+        let configuration = config()
+        if timeout == 7.5 { configuration.timeoutIntervalForResource = timeout }
+        let client = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
         defer { client.invalidateAndCancel() }
         let bytes: Data, response: URLResponse
         do { (bytes, response) = try await client.data(for: request) }
@@ -165,6 +167,22 @@ final class MijiaCloud: MijiaAPI {
     }
 
     func read(_ api: ReadAPI, _ payload: JSON, session data: MijiaSession) async throws -> Any {
+        let response = try await request(api.rawValue, payload, session: data)
+        guard let code = number(response["code"]) else { throw MijiaFailure.invalid }
+        if code == 429 { throw MijiaFailure.limited }
+        if [401, 3, -704010000].contains(code) { throw MijiaFailure.auth }
+        guard code == 0, let result = response["result"] else { throw MijiaFailure.rejected }
+        if api == .properties, let source = response["datasource"],
+           ![0,1,2].contains(number(source) ?? -1) { throw MijiaFailure.invalid }
+        return result
+    }
+
+    func submit(_ delivery: MijiaDelivery, session: MijiaSession) async throws -> JSON {
+        let body = try delivery.consume(session)
+        return try await request("/miotspec/prop/set", body, session: session)
+    }
+
+    private func request(_ path: String, _ payload: JSON, session data: MijiaSession) async throws -> JSON {
         #if canImport(CryptoKit)
         guard let secret = Data(base64Encoded: data["ssecurity"] ?? ""), !secret.isEmpty,
               let user = data["cUserId"], let token = data["serviceToken"], let device = data["deviceId"]
@@ -175,7 +193,7 @@ final class MijiaCloud: MijiaAPI {
         let key = Data(SHA256.hash(data: secret + nonce))
         let json = try JSONSerialization.data(withJSONObject: payload)
         func sign(_ fields: [String]) -> String {
-            let parts = ["POST", api.rawValue] + fields + [key.base64EncodedString()]
+            let parts = ["POST", path] + fields + [key.base64EncodedString()]
             return Data(Insecure.SHA1.hash(data: Data(parts.joined(separator: "&").utf8))).base64EncodedString()
         }
         let hash = sign(["data=" + String(decoding: json, as: UTF8.self)])
@@ -185,13 +203,9 @@ final class MijiaCloud: MijiaAPI {
                                   "_nonce=" + nonce.base64EncodedString()]
         let form = fields.map { $0.replacingOccurrences(of: "+", with: "%2B").replacingOccurrences(of: "/", with: "%2F") }
         let cookies = "cUserId=\(user); yetAnotherServiceToken=\(token); serviceToken=\(token); PassportDeviceId=\(device); countryCode=CN; locale=zh_CN; timezone_id=Asia/Shanghai"
-        let url = URL(string: "https://api.mijia.tech/app" + api.rawValue)!
-        let response = try await self.send(url, cookies: cookies, body: Data(form.joined(separator: "&").utf8), key: key)
-        guard let code = number(response["code"]) else { throw MijiaFailure.invalid }
-        if code == 429 { throw MijiaFailure.limited }
-        if [401, 3, -704010000].contains(code) { throw MijiaFailure.auth }
-        guard code == 0, let result = response["result"] else { throw MijiaFailure.rejected }
-        return result
+        let url = URL(string: "https://api.mijia.tech/app" + path)!
+        return try await self.send(url, cookies: cookies, body: Data(form.joined(separator: "&").utf8),
+                                   timeout: path.hasPrefix("/miotspec/") ? 7.5 : 12, key: key)
         #else
         throw MijiaFailure.invalid
         #endif
