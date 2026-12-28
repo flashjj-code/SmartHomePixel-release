@@ -6,6 +6,7 @@ final class MijiaSimulator: MijiaAPI {
     let enabled: Bool
     let mode: String
     private var startCount = 0
+    private var failedRead = false
 
     init(enabled: Bool, mode: String) {
         self.enabled = enabled
@@ -29,13 +30,32 @@ final class MijiaSimulator: MijiaAPI {
         return fields
     }
 
-    func renew(_ previous: MijiaSession) async throws -> MijiaSession { previous }
+    func renew(_ previous: MijiaSession) async throws -> MijiaSession {
+        if mode == "review-expired" { throw MijiaFailure.rejected }
+        return previous
+    }
 
     func read(_ api: ReadAPI, _ payload: JSON, session: MijiaSession) async throws -> Any {
         guard enabled else { throw MijiaFailure.disconnected }
         switch api {
         case .homes:
             if mode == "empty" { return ["homelist": [JSON]()] }
+            if mode == "review-expired" { throw MijiaFailure.auth }
+            if mode == "review-retry" && !failedRead {
+                failedRead = true
+                throw MijiaFailure.disconnected
+            }
+            if mode == "review-single" || mode == "review-many" {
+                let long = "示例长名称住宅用于验证窄屏房屋标题和列表省略效果"
+                let rooms: [JSON] = [["id": "301", "name": "示例书房", "dids": ["2001"]]]
+                var homes: [JSON] = [["id": "30", "uid": "100", "name": long, "roomlist": rooms]]
+                if mode == "review-many" {
+                    for i in 1...8 {
+                        homes.append(["id": String(30 + i), "uid": "100", "name": "示例住宅\(i)"])
+                    }
+                }
+                return ["homelist": homes]
+            }
             return ["homelist": [
                 ["id": "20", "uid": "100", "name": "示例乙屋", "roomlist": [
                     ["id": "101", "name": "示例客厅", "dids": ["1001"]],
@@ -50,7 +70,7 @@ final class MijiaSimulator: MijiaAPI {
             let home = payload["home_id"] as? Int ?? 0
             let did = home == 20 ? "1001" : "2001"
             return ["device_info": [["did": did, "name": "示例台灯", "home_id": String(home),
-                "isOnline": true, "model": "cuco.light.sl4", "spec_type": "urn:miot-spec-v2:device:light:0000A001:cuco-sl4:1"]]]
+                "isOnline": home != 30, "model": "cuco.light.sl4", "spec_type": "urn:miot-spec-v2:device:light:0000A001:cuco-sl4:1"]]]
         case .properties:
             let rows = payload["params"] as? [JSON] ?? []
             return rows.map { row -> JSON in

@@ -11,6 +11,14 @@ test_status = int(sys.argv[3])
 destination.mkdir(parents=True, exist_ok=True)
 evidence = destination.parent / "evidence"
 evidence.mkdir(exist_ok=True)
+supplement = destination.parent / "supplemental"
+supplement.mkdir(exist_ok=True)
+expected = {
+    "i1-extra-more-menu", "i1-extra-house-menu-landscape",
+    "i1-extra-single-long-landscape", "i1-extra-long-house-menu",
+    "i1-extra-reminder", "i1-extra-expired", "i1-extra-refresh",
+}
+supplemental = []
 
 
 def attachments(value):
@@ -55,12 +63,17 @@ for attachment in attachments(manifest):
         detail = name.startswith(("i1-failure-hierarchy-", "i1-diagnostic-hierarchy"))
     else:
         detail = False
-    if not (formal or detail):
+    base = Path(name).stem.split("_", 1)[0]
+    additional = suffix == ".png" and base in expected
+    if not (formal or detail or additional):
         continue
     safe_name = Path(name).name
     if not safe_name.endswith(suffix):
         safe_name += suffix
-    output = (destination if formal else evidence) / safe_name
+    folder, names = (destination, index) if formal else (evidence, extra)
+    if additional:
+        folder, names = supplement, supplemental
+    output = folder / safe_name
     if output.exists():
         raise ValueError("Duplicate named UI evidence")
     if suffix == ".txt":
@@ -70,14 +83,14 @@ for attachment in attachments(manifest):
         output.write_text("\n".join(safe) or "snapshot unavailable", encoding="utf-8")
     else:
         shutil.copyfile(path, output)
-    (index if formal else extra).append(safe_name)
+    names.append(safe_name)
 
-for folder, names in ((destination, index), (evidence, extra)):
+for folder, names in ((destination, index), (evidence, extra), (supplement, supplemental)):
     (folder / "index.json").write_text(json.dumps(sorted(names), indent=2), encoding="utf-8")
 # Preserve missed taps even when a different test has already failed.
 missed = []
 for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
-             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout"):
+             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews"):
     recorded = [event for _, test, event in events if test == case]
     if "reminder-hit" not in recorded:
         missed.append(case)
@@ -88,3 +101,8 @@ if test_status == 0 and len(index) != 15:
     raise ValueError(f"Expected fifteen explicitly named screenshots, got {len(index)}")
 if test_status == 0 and missed:
     raise ValueError(f"Missing simulator confirmation of reminder tap: {missed}")
+
+if test_status == 0:
+    actual = {Path(name).stem.split("_", 1)[0] for name in supplemental}
+    if actual != expected or len(supplemental) != len(expected):
+        raise ValueError(f"Expected seven supplemental screenshots, missing {sorted(expected - actual)}")

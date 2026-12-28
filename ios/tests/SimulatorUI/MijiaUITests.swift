@@ -110,7 +110,12 @@ final class MijiaUITests: XCTestCase {
             let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
             XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: timeout), .completed, name)
         }
-        if reminder { trace("reminder-hittable") }
+        if reminder {
+            trace("reminder-hittable")
+            if caseName == "testSupplementalViews" {
+                saveScreenshot("i1-extra-reminder")
+            }
+        }
         if scan {
             XCTAssertTrue(button.isEnabled, name)
             trace("scan-hittable")
@@ -217,6 +222,55 @@ final class MijiaUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
+    }
+
+    @MainActor func testSupplementalViews() {
+        // The same isolated domain survives these relaunches. Login and refresh use real controls.
+        let app = launch(mode: "review-single")
+        let long = "示例长名称住宅用于验证窄屏房屋标题和列表省略效果"
+        let picker = long + "，切换房子"
+        signIn(app)
+        XCTAssertTrue(app.staticTexts[long].waitForExistence(timeout: 8))
+        XCTAssertTrue(device("离线", in: app).waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons[picker].exists)
+        touch("更多", in: app)
+        XCTAssertTrue(app.buttons["退出登录"].waitForExistence(timeout: 6))
+        saveScreenshot("i1-extra-more-menu")
+        touch("刷新设备", in: app)
+        XCTAssertTrue(device("离线", in: app).waitForExistence(timeout: 8))
+        turnLandscape(app)
+        XCTAssertTrue(app.staticTexts[long].exists)
+        saveScreenshot("i1-extra-single-long-landscape")
+
+        app.terminate()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment["SMARTHOME_I1_MODE"] = "review-many"
+        app.launch()
+        XCTAssertTrue(device("离线", in: app).waitForExistence(timeout: 12))
+        touch(picker, in: app)
+        XCTAssertTrue(app.buttons[long].waitForExistence(timeout: 6))
+        saveScreenshot("i1-extra-long-house-menu")
+        turnLandscape(app)
+        XCTAssertTrue(app.buttons[long].exists)
+        saveScreenshot("i1-extra-house-menu-landscape")
+        touch(picker, in: app)
+        XCTAssertFalse(app.buttons[long].exists)
+
+        app.terminate()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchEnvironment["SMARTHOME_I1_MODE"] = "review-retry"
+        app.launch()
+        XCTAssertTrue(app.buttons["刷新设备"].waitForExistence(timeout: 12))
+        saveScreenshot("i1-extra-refresh")
+        touch("刷新设备", in: app)
+        XCTAssertTrue(device("示例台灯", in: app).waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment["SMARTHOME_I1_MODE"] = "review-expired"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["登录过期"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["登录"].exists)
+        saveScreenshot("i1-extra-expired")
     }
 
     @MainActor func testApprovedCodeFailure() {
