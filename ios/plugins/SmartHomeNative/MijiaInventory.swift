@@ -134,7 +134,16 @@ struct MijiaInventoryReader {
             }
             for row in devices {
                 let did = try identifier(row["did"])
-                guard try identifier(row["home_id"] ?? home.id) == home.id else { throw MijiaFailure.identity }
+                var malformed = did == "0"
+                // An omitted row field inherits the scope of this home-specific
+                // request. Only a definite foreign home invalidates the entire page.
+                if let field = row["home_id"], !(field is NSNull), field as? String != "" {
+                    if let text = try? identifier(field), let id = Int(text), id > 0, String(id) == text {
+                        guard id == homeID else { throw MijiaFailure.identity }
+                    } else {
+                        malformed = true
+                    }
+                }
                 var rooms = assignments[did] ?? []
                 if let room = row["room_id"], let id = try? identifier(room), roomIDs.contains(id) {
                     rooms.insert(id)
@@ -142,7 +151,6 @@ struct MijiaInventoryReader {
                 // A malformed optional route must not fail the entire page or
                 // silently become a writable standalone target. Channel 0 is a
                 // discriminator; only parent_id uses zero as the absent sentinel.
-                var malformed = did == "0"
                 func routeID(_ raw: Any?) -> String? {
                     guard let raw, !(raw is NSNull) else { return nil }
                     guard let value = try? identifier(raw) else { malformed = true; return nil }

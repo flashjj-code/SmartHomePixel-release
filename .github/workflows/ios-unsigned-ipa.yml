@@ -572,7 +572,7 @@ jobs:
             local app_data
             app_data="$(xcrun simctl get_app_container "$device" "$I1_BUNDLE_ID" data 2>/dev/null || true)"
             if [ -n "$app_data" ] && [ -f "$app_data/Documents/i1-control-events.log" ]; then
-              grep -E '^I1_CONTROL test[A-Za-z]+ [0-9]+[.][0-9]+ (storage-(native|synthetic)|cover-(visible|hidden|background)|scan-hit|play-dispatched|child-(hub|lumi)-(lamp|wall|curtain|plug)|diffuser-(enable|disable)|unexpected-handoff|scan-return-[a-z]+|page-[a-z]+-[a-z]+|attached-(login|scan|home|cleanup|expired)|reminder-(appeared|hit|disappeared|expired)|(houses|rooms)-hint-(shown|hidden))$' \
+              grep -E '^I1_CONTROL test[A-Za-z]+ [0-9]+[.][0-9]+ (storage-(native|synthetic)|cover-(visible|hidden|background)|scan-hit|primary-pressed|photo-(dialog-shown|save-hit|cancel-hit)|play-dispatched|child-(hub|lumi)-(lamp|wall|curtain|plug)|diffuser-(enable|disable)|unexpected-handoff|scan-return-[a-z]+|page-[a-z]+-[a-z]+|attached-(login|scan|home|cleanup|expired)|reminder-(appeared|hit|disappeared|expired)|(houses|rooms)-hint-(shown|hidden))$' \
                 "$app_data/Documents/i1-control-events.log" > "$RUNNER_TEMP/i1-ui/app-timeline.log" || true
             fi
           }

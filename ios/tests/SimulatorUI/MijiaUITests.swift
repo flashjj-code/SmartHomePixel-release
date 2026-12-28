@@ -103,6 +103,14 @@ final class MijiaUITests: XCTestCase {
             XCTAssertTrue(button.waitForExistence(timeout: timeout), name)
         }
         if reminder { trace("reminder-visible") }
+        let photoDialog = name == "保存" || (name == "取消" && app.staticTexts["保存到相册？"].exists)
+        if photoDialog {
+            XCTAssertTrue(app.staticTexts["保存到相册？"].exists)
+            XCTAssertEqual(app.buttons.matching(identifier: "保存").count, 1)
+            XCTAssertEqual(app.buttons.matching(identifier: "取消").count, 1)
+            XCTAssertFalse(app.buttons["保存到相册"].exists)
+            XCTAssertFalse(app.buttons["返回"].exists)
+        }
         // Sample the same hit condition now instead of waiting for the first periodic poll.
         if reminder && button.isHittable {
             XCTAssertTrue(button.isHittable, name)
@@ -116,12 +124,22 @@ final class MijiaUITests: XCTestCase {
                 saveScreenshot("i1-extra-reminder")
             }
         }
+        if photoDialog {
+            XCTAssertTrue(app.buttons["保存"].isHittable)
+            XCTAssertTrue(app.buttons["取消"].isHittable)
+            trace("save-dialog-isolated")
+        }
         if scan {
             XCTAssertTrue(button.isEnabled, name)
             trace("scan-hittable")
         }
+        if scan { trace("scan-tap") }
+        if name == "保存到相册" { trace("photo-request-tap") }
+        if photoDialog { trace(name == "保存" ? "photo-save-tap" : "photo-cancel-tap") }
         button.tap()
         if scan { trace("scan-tap-returned") }
+        if name == "保存到相册" { trace("photo-request-returned") }
+        if photoDialog { trace(name == "保存" ? "photo-save-returned" : "photo-cancel-returned") }
         if reminder {
             trace("reminder-tap-returned")
             let absent = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: button)
@@ -238,6 +256,13 @@ final class MijiaUITests: XCTestCase {
         XCTAssertTrue(device("离线", in: app).waitForExistence(timeout: 12))
     }
 
+    @MainActor private func assertCardIsolation(_ app: XCUIApplication) {
+        // Neither the list nor its visual row copy is an accessibility target.
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "mijia-device").count, 0)
+        XCTAssertEqual(app.buttons.matching(identifier: "关闭").count, 1)
+        XCTAssertTrue(app.buttons["关闭"].isHittable)
+    }
+
     @MainActor func testDeviceConfirmation() {
         let app = launch(mode: "review-device")
         signIn(app)
@@ -250,6 +275,15 @@ final class MijiaUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["在哪个房间？"].exists)
         XCTAssertTrue(app.buttons["示例客厅"].isSelected)
         XCTAssertFalse(app.buttons["更多"].exists)
+        assertCardIsolation(app)
+        trace("review-isolated")
+        touch("关闭", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertFalse(question.exists)
+        XCTAssertTrue(row.label.contains("未核对"))
+        touch("mijia-device", in: app)
+        XCTAssertTrue(question.waitForExistence(timeout: 6))
+        assertCardIsolation(app)
         saveScreenshot("i1-review-card-portrait")
         touch("不是", in: app)
         XCTAssertTrue(row.waitForExistence(timeout: 6))
@@ -259,10 +293,13 @@ final class MijiaUITests: XCTestCase {
         touch("示例书房", in: app)
         turnLandscape(app)
         XCTAssertTrue(app.buttons["示例书房"].isSelected)
+        assertCardIsolation(app)
         saveScreenshot("i1-review-card-landscape")
         touch("是这台", in: app)
         XCTAssertFalse(question.exists)
         XCTAssertTrue(app.buttons["示例台灯"].waitForExistence(timeout: 6))
+        assertCardIsolation(app)
+        trace("controls-isolated")
         touch("关闭", in: app)
         XCTAssertTrue(device("示例台灯", in: app).waitForExistence(timeout: 6))
         XCTAssertFalse(device("未核对", in: app).exists)
@@ -290,6 +327,7 @@ final class MijiaUITests: XCTestCase {
         let ready = NSPredicate(format: "enabled == true AND hittable == true AND value == %@", "开启")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:ready,object:power)],
                                        timeout:8), .completed)
+        assertCardIsolation(app)
         power.tap()
         let off = NSPredicate(format: "enabled == true AND value == %@", "关闭")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:off,object:power)],
@@ -463,6 +501,7 @@ final class MijiaUITests: XCTestCase {
                 XCTAssertFalse(app.staticTexts["没成功"].exists)
             }
             saveScreenshot("i1-card-diffuser-" + scene + "-portrait")
+            trace("diffuser-" + scene + "-verified")
         }
     }
 
@@ -500,6 +539,7 @@ final class MijiaUITests: XCTestCase {
                         format:"enabled == true AND value == %@", "关闭"),object:power)
                     XCTAssertEqual(XCTWaiter.wait(for:[off],timeout:8),.completed)
                 }
+                trace("child-" + hub + "-" + kind + "-verified")
             }
         }
     }
@@ -544,8 +584,18 @@ final class MijiaUITests: XCTestCase {
                 XCTAssertFalse(app.buttons["mijia-switch-167"].exists)
                 touch("mijia-switch-168",in:app)
                 XCTAssertTrue(app.staticTexts["关闭 USB 供电？"].waitForExistence(timeout:5))
+                XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "mijia-device").count, 0)
+                XCTAssertFalse(app.buttons["更多"].exists)
+                XCTAssertFalse(app.buttons[name].exists)
+                XCTAssertFalse(app.buttons["mijia-more-controls"].exists)
+                XCTAssertFalse(app.buttons["mijia-switch-168"].exists)
+                XCTAssertTrue(app.buttons["取消"].isHittable)
+                trace("command-isolated")
                 touch("取消",in:app)
                 XCTAssertTrue(app.buttons["mijia-switch-168"].waitForExistence(timeout:5))
+                XCTAssertFalse(app.staticTexts["关闭 USB 供电？"].exists)
+                XCTAssertTrue(app.buttons["mijia-switch-168"].isHittable)
+                trace("command-dismissed")
             }
             saveScreenshot("i1-card-"+slug+"-portrait")
             if line == 1285 {
@@ -695,8 +745,11 @@ final class MijiaUITests: XCTestCase {
 
     @MainActor func testApprovedCodeFailure() {
         let app = launch(mode: "code-failed")
+        XCTAssertTrue(app.staticTexts["登录米家"].waitForExistence(timeout: 15))
+        trace("code-login-visible")
         touch("相册扫码", in: app, timeout: 15)
         XCTAssertTrue(app.staticTexts["取码失败"].waitForExistence(timeout: 6))
+        trace("code-failure-visible")
         saveScreenshot("i1-17-code-failed-portrait")
         turnLandscape(app)
         saveScreenshot("i1-17-code-failed-landscape")
@@ -705,6 +758,8 @@ final class MijiaUITests: XCTestCase {
         XCTAssertFalse(app.buttons["删掉相册里的登录码"].exists)
         touch("返回", in: app)
         XCTAssertFalse(app.buttons["删掉相册里的登录码"].exists)
+        XCTAssertTrue(app.staticTexts["登录米家"].waitForExistence(timeout: 6))
+        trace("code-back-verified")
     }
 
     @MainActor func testApprovedEmptyHome() {

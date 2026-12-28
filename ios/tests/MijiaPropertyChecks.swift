@@ -769,6 +769,7 @@ import Foundation
         try await splitDenials()
         try await splitBoundaries()
         try await optionalFields()
+        try await homeField()
         try await diffuserHandoff()
         try await gatewayChildren()
         try await offStateRules()
@@ -1229,6 +1230,90 @@ import Foundation
         print("PASS split suffix: 6 patterns x property/action x two gates, 8 near-miss targets, stale handoff and late response")
     }
 
+    private static func homeField() async throws {
+        let lamp = MijiaCatalog.properties.first { $0.line == 1314 }!
+        let api = PropertyCloud(lamp.model,lamp.specs[0])
+        api.useDeviceGate = true
+        let reader = MijiaInventoryReader(api:api,session:credentials("100"))
+        let home = try await reader.homes()[0]
+        func example(_ id:String, _ field:Any?) -> JSON {
+            var row:JSON = ["did":id,"name":"示例"+id,"model":lamp.model,"spec_type":lamp.specs[0],
+                           "isOnline":true,"room_id":"7"]
+            row["home_id"] = field
+            return row
+        }
+        let good:[(String,Any?)] = [("missing",nil),("null",NSNull()),("empty",""),("same",20),("text","20")]
+        let bad:[(String,Any?)] = [("zero",0),("textZero","0"),("negative",-1),("flag",false),("yes",true),
+                                  ("decimal",2.5),("spaces"," "),("letters","bad"),("array",[1]),("object",["id":20])]
+        let normal = example("sample",20)
+        var mismatches = 0
+        for (tag,field) in good+bad+[("foreign",21),("foreignText","21")] {
+            api.customDevices = [normal,example("peer",field)]
+            let actual: String
+            do {
+                let list = try await reader.devices(in:home)
+                try check(list.devices.count==2 && list.canOpenControls(list.devices[0]),"healthy sibling")
+                actual = list.canOpenControls(list.devices[1]) ? "open" : "locked"
+            } catch MijiaFailure.identity { actual = "foreign" }
+              catch MijiaFailure.invalid { actual = "invalid" }
+            let expected = tag.hasPrefix("foreign") ? "foreign" : good.contains(where:{ $0.0 == tag }) ? "open":"locked"
+            if actual != expected { mismatches += 1 }
+            print("HOME",tag,actual,"expected",expected)
+        }
+        try check(mismatches == 0,"home classifications \(mismatches)")
+
+        let mixed = (good+bad).map { example($0.0,$0.1) } + [example("split.s12",nil)]
+        api.devices = mixed.compactMap { $0["did"] as? String }
+        api.customDevices = mixed
+        let store = TestStorage(), vault = MijiaVault(store)
+        try vault.logout()
+        try vault.save(credentials("100"))
+        let ui = MijiaControl(api:api,vault:vault)
+        ui.attach()
+        try await wait("mixed homes loaded") { ui.state.load == .loaded }
+        for (id,_) in bad + [("split.s12",nil)] {
+            ui.beginReview(id)
+            try check(ui.state.review == nil && ui.commandContext(id) == nil &&
+                      ui.commands.devices[id] == nil && ui.confirmedIdentity(for:id) == nil,"read-only invalid row")
+        }
+        for (id,_) in good {
+            ui.beginReview(id)
+            guard let review = ui.state.review,ui.confirm(review,roomID:"7"),
+                  let d=ui.commands.devices[id] else { throw Failure(message:"valid home review \(id)") }
+            try await wait("fresh home read") { d.readings[1314] != nil }
+            let before = api.calls.count
+            ui.commands.requestValue(d,lamp,d.value(lamp)==1 ? 0:1)
+            try await wait("valid home write \(id)") { api.calls.count==before+1 && d.pending==nil && !d.checking }
+            try check(api.calls.last?.0 == id && d.target.identity.home == "20","same target and selected home")
+            ui.cancelReview()
+        }
+        try check(api.calls.count == good.count && api.transports == good.count,"only healthy siblings dispatched")
+        ui.detach()
+
+        for (tag,field) in [("zero",0 as Any),("malformed","bad"),("foreign",21)] {
+            let (screen,cloud,device,_) = try await fixture(1314)
+            screen.commands.timeScale = 1
+            cloud.useDeviceGate = true
+            cloud.holdTransport = true
+            screen.commands.requestValue(device,lamp,0)
+            try await wait("old home delivery waiting") { cloud.transports == 1 }
+            cloud.customDevices = [example("healthy",nil),example("sample",field)]
+            screen.refresh()
+            try await wait("home eligibility refreshed") { screen.state.load != .loading }
+            cloud.holdTransport = false
+            try await wait("stale home denied") { cloud.rejectedAtBoundary == 1 }
+            try check(cloud.calls.isEmpty && screen.commandContext("sample")==nil &&
+                      screen.state.load == (tag=="foreign" ? .failed:.loaded),"recheck home before encoding")
+            if tag != "foreign" {
+                let list = screen.state.inventory!
+                try check(list.canOpenControls(list.devices[0]) && !list.canOpenControls(list.devices[1]) &&
+                          !list.devices[1].confirmed,"isolate old grant from healthy sibling")
+            }
+            screen.detach()
+        }
+        print("PASS HOME mixed fixture, five exact sends, split and bad rows locked, three held deliveries rejected")
+    }
+
     private static func optionalFields() async throws {
         let lamp = MijiaCatalog.properties.first { $0.line == 1314 }!
         let api = PropertyCloud(lamp.model,lamp.specs[0])
@@ -1266,8 +1351,11 @@ import Foundation
             do { _ = try await reader.devices(in:homes[0]); throw Failure(message:"bad inventory envelope admitted") }
             catch is MijiaFailure {}
         }
+        // Preserve the envelope rejection check for malformed required IDs
+        // and positive foreign homes. Optional row fields are exercised in homeField().
         for key in ["did","home_id"] {
-            for value:Any in ["",NSNull(),false] {
+            let invalid: [Any] = key == "did" ? ["",NSNull(),false] : [21,"21",22]
+            for value in invalid {
                 var r=item; r[key]=value
                 do { _ = try await parsed([r]); throw Failure(message:"invalid route field") }
                 catch is MijiaFailure {}
@@ -1331,7 +1419,7 @@ import Foundation
                   !twins.canOpenControls(twins.devices[0]) && !twins.canOpenControls(twins.devices[1]),"ambiguous labels and duplicate zero channel")
         let wrongHome:JSON = ["id":21,"uid":100]
         api.homeEnvelope=["homelist":[wrongHome]]
-        api.deviceEnvelope=["device_info":[["did":"sample","home_id":0]]]
+        api.deviceEnvelope=["device_info":[["did":"sample","home_id":21]]]
         do { _ = try await reader.devices(in:homes[0]); throw Failure(message:"home mismatch") }
         catch MijiaFailure.identity {}
         let (ui,cloud,d,_) = try await fixture(809)

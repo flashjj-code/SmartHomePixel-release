@@ -53,6 +53,11 @@ private struct WoodButton: ButtonStyle {
             .modifier(WoodPlate(fill: primary ? Wood.accent : Wood.surface, radius: 4, step: 0))
             .offset(y: configuration.isPressed ? 1 : 0)
             .contentShape(Rectangle())
+            #if targetEnvironment(simulator)
+            .onChange(of: configuration.isPressed) { pressed in
+                if primary && stretched && pressed { MijiaFixtureTrace.record("primary-pressed") }
+            }
+            #endif
     }
 }
 
@@ -132,20 +137,25 @@ struct MijiaView: View {
     private var content: some View {
         GeometryReader { canvas in
             let wide = canvas.size.width > canvas.size.height
+            // A command confirmation can cover the list or its review card.
+            // Never re-enable hit testing or accessibility on a common ancestor
+            // of a modal and the page that it has just hidden.
+            let prompting = commands.prompt != nil
+            let pageBlocked = overlay != nil || showCleanup || state.review != nil || prompting
             ZStack(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
                     Wood.background.ignoresSafeArea()
                     page(wide: wide)
                 }
                 .saturation(overlay == .houses || state.review != nil ? 0.1 : 1)
-                .allowsHitTesting(overlay == nil && !showCleanup && state.review == nil)
-                .accessibilityHidden(overlay != nil || showCleanup || state.review != nil)
+                .allowsHitTesting(!pageBlocked)
+                .accessibilityHidden(pageBlocked)
                 if state.page == .home, state.homes.count > 1, let selected = state.selected {
                     houseSwitcher(selected.name, wide: wide)
                 }
-                if let overlay {
+                if let overlay, !prompting {
                     panel(overlay, wide: wide, canvas: canvas)
-                } else if showCleanup {
+                } else if showCleanup && !prompting {
                     Button {
                         cleanupDismissed = true
                     } label: {
@@ -176,6 +186,8 @@ struct MijiaView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, wide ? 14 : 62)
                     .zIndex(2)
+                    .allowsHitTesting(!prompting)
+                    .accessibilityHidden(prompting)
                     #if targetEnvironment(simulator)
                     .onAppear { MijiaFixtureTrace.record("reminder-appeared") }
                     .onDisappear { MijiaFixtureTrace.record("reminder-disappeared") }
@@ -196,12 +208,11 @@ struct MijiaView: View {
                                 .modifier(WoodPlate(soft: .panel))
                                 .frame(maxWidth: .infinity).padding(.top, wide ? 14 : 62)
                                 .allowsHitTesting(false)
+                                .accessibilityHidden(commands.prompt != nil)
                         }
                     }
                 }
             }
-            .allowsHitTesting(commands.prompt == nil)
-            .accessibilityHidden(commands.prompt != nil)
             .overlay {
                 if let prompt = commands.prompt, let list = state.inventory,
                    let row = list.devices.first(where: { $0.id == prompt.target.identity.did }) {
@@ -464,7 +475,7 @@ struct MijiaView: View {
     // Keep a single button in the same position while the dimmed page becomes inert.
     private func houseSwitcher(_ name: String, wide: Bool) -> some View {
         let open = overlay == .houses
-        let interactive = (overlay == nil || open) && !showCleanup && state.review == nil
+        let interactive = (overlay == nil || open) && !showCleanup && state.review == nil && commands.prompt == nil
         return Button(action: { show(open ? nil : .houses) }) {
             HStack(spacing: 6) {
                 Text(name).font(.system(size: 21, weight: .bold)).lineLimit(1)
@@ -716,7 +727,7 @@ struct MijiaView: View {
     }
 
     private func dismissReview() {
-        guard .now >= blockUntil else { return }
+        guard commands.prompt == nil, .now >= blockUntil else { return }
         screen.control.cancelReview()
     }
 
@@ -732,8 +743,13 @@ struct MijiaView: View {
                         backdropDragged = false
                     })
                 .accessibilityHidden(true)
-            Button(action: dismissReview) { Color.clear.frame(width: 44, height: 44) }
-                .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
+                .allowsHitTesting(commands.prompt == nil)
+            Button(action: dismissReview) {
+                Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
+            .allowsHitTesting(commands.prompt == nil)
+            .accessibilityHidden(commands.prompt != nil)
         }
     }
 
@@ -783,6 +799,8 @@ struct MijiaView: View {
         .offset(x: wide ? 0 : 8, y: top)
         .accessibilityAction(.escape) { dismissReview() }
         .onAppear { focusQuestion = true }
+        .allowsHitTesting(commands.prompt == nil)
+        .accessibilityHidden(commands.prompt != nil)
     }
 
     @ViewBuilder private func reviewContent(_ request: MijiaReview, device: MijiaDevice, wide: Bool) -> some View {
@@ -971,7 +989,21 @@ struct MijiaView: View {
             .accessibilityAction(.escape) { show(nil) }
         case .save:
             dialog(MijiaCopy.confirmSave, secondary: MijiaCopy.cancel, primary: MijiaCopy.save,
-                onSecondary: { overlay = nil }, onPrimary: { overlay = nil; screen.save() })
+                onSecondary: {
+                    #if targetEnvironment(simulator)
+                    MijiaFixtureTrace.record("photo-cancel-hit")
+                    #endif
+                    overlay = nil
+                }, onPrimary: {
+                    #if targetEnvironment(simulator)
+                    MijiaFixtureTrace.record("photo-save-hit")
+                    #endif
+                    overlay = nil
+                    screen.save()
+                })
+                #if targetEnvironment(simulator)
+                .onAppear { MijiaFixtureTrace.record("photo-dialog-shown") }
+                #endif
         case .logout:
             dialog(MijiaCopy.confirmLogout, secondary: MijiaCopy.cancel, primary: MijiaCopy.exit,
                 onSecondary: { overlay = nil }, onPrimary: { overlay = nil; screen.control.logout() })

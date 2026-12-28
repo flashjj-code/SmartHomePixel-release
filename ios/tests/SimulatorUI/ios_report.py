@@ -1,11 +1,18 @@
 """Copy explicitly named synthetic UI evidence, keeping failure captures out of the 15 formal shots."""
 import json
+from collections import Counter
 from pathlib import Path
 import re
 import shutil
 import sys
 
 
+reminder_cases = (
+    "testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
+    "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews", "testDeviceConfirmation",
+    "testApprovedGuideAndReadOnlyDevice", "testApprovedControlCards", "testGatewayChildrenWithoutChannel",
+    "testSplitRowsStayReadOnly", "testDiffuserDirection",
+)
 source, destination = map(Path, sys.argv[1:3])
 test_status = int(sys.argv[3])
 destination.mkdir(parents=True, exist_ok=True)
@@ -54,6 +61,9 @@ def attachments(value):
             yield from attachments(child)
 
 
+app_receipts = Counter()
+
+
 def collect_timeline():
     events = []
     for name in ("app-timeline.log", "xcode-test.log"):
@@ -65,6 +75,8 @@ def collect_timeline():
             if match:
                 case, timestamp, event = match.groups()
                 events.append((float(timestamp), case, event))
+                if name == "app-timeline.log":
+                    app_receipts[case, event] += 1
     lines = [f"{time:.3f} {case} {event}" for time, case, event in sorted(events)]
     (evidence / "timeline.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return events
@@ -121,10 +133,7 @@ for folder, names in ((destination, index), (evidence, extra), (supplement, supp
     (folder / "index.json").write_text(json.dumps(sorted(names), indent=2), encoding="utf-8")
 # Preserve missed taps even when a different test has already failed.
 missed = []
-for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
-             "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews", "testDeviceConfirmation",
-             "testApprovedGuideAndReadOnlyDevice", "testApprovedControlCards", "testGatewayChildrenWithoutChannel",
-             "testSplitRowsStayReadOnly", "testDiffuserDirection"):
+for case in reminder_cases:
     recorded = [event for _, test, event in events if test == case]
     if "reminder-hit" not in recorded:
         missed.append(case)
@@ -136,23 +145,64 @@ if test_status == 0 and len(index) != 15:
 if test_status == 0 and missed:
     raise ValueError(f"Missing simulator confirmation of reminder tap: {missed}")
 
+def require_events(case, *sequence):
+    # The app and XCTest both report systemUptime. Independent press and
+    # completion signals must belong to the same case and arrive in order.
+    timeline = sorted((stamp, event) for stamp, test, event in events if test == case)
+    last = -1
+    for label in sequence:
+        stamps = [stamp for stamp, event in timeline if event == label and stamp >= last]
+        if not stamps:
+            raise ValueError(f"{case}: missing or out-of-order {label}")
+        last = stamps[0]
+
+
 if test_status == 0:
+    # Count lines in the app's own file, including duplicates at identical
+    # timestamps. A runner trace alone cannot prove a device submission.
+    for case, launches in (("testSplitRowsStayReadOnly", 4), ("testGatewayChildrenWithoutChannel", 8),
+                           ("testDiffuserDirection", 3)):
+        if app_receipts[case, "attached-login"] != 1 or app_receipts[case, "attached-home"] != launches - 1:
+            raise ValueError(f"{case}: missing or duplicate app launch evidence")
+    for case in reminder_cases:
+        if app_receipts[case, "reminder-hit"] != 1 or app_receipts[case, "reminder-expired"]:
+            raise ValueError(f"{case}: reminder was not dismissed by a single tap")
+    require_events("testApprovedCodeFailure", "code-login-visible", "scan-hittable", "scan-hit",
+                   "page-scan-failed", "code-failure-visible", "page-scan-ready",
+                   "page-login-fetching", "code-back-verified")
+    for case in reminder_cases:
+        if case == "testPhotoLoginHouseSwitchRefreshRestoreAndLogout":
+            require_events(case, "photo-dialog-shown", "save-dialog-isolated", "photo-cancel-hit",
+                           "photo-dialog-shown", "save-dialog-isolated", "photo-save-hit")
+        require_events(case, "scan-hit", "page-scan-ready", "photo-dialog-shown", "save-dialog-isolated",
+                       "photo-save-hit", "page-scan-saved", "reminder-appeared", "reminder-hittable",
+                       "reminder-hit", "reminder-disappeared", "reminder-absent")
+    require_events("testApprovedPhotoDenied", "scan-hit", "page-scan-ready", "photo-dialog-shown",
+                   "save-dialog-isolated", "photo-save-hit", "page-scan-denied", "page-scan-ready",
+                   "photo-dialog-shown", "save-dialog-isolated", "photo-cancel-hit")
+    require_events("testDeviceConfirmation", "review-isolated", "controls-isolated")
+    require_events("testApprovedControlCards", "command-isolated", "command-dismissed")
+    require_events("testSplitRowsStayReadOnly", "split-panel-verified", "split-triple-verified",
+                   "split-double-verified", "split-neutral-verified")
+    require_events("testDiffuserDirection", "diffuser-blocked-verified", "diffuser-enable",
+                   "diffuser-enable-verified", "diffuser-disable", "diffuser-disable-verified")
     play = {stamp for stamp, case, event in events if case == "testApprovedControlCards" and event == "play-dispatched"}
-    if len(play) != 1:
+    if len(play) != 1 or app_receipts["testApprovedControlCards", "play-dispatched"] != 1:
         raise ValueError("Expected exactly one simulator playback receipt")
     for hub in ("hub","lumi"):
         for kind in ("lamp","wall","curtain","plug"):
             expected_event = f"child-{hub}-{kind}"
+            require_events("testGatewayChildrenWithoutChannel", expected_event, expected_event + "-verified")
             receipts = {stamp for stamp, case, event in events
                         if case == "testGatewayChildrenWithoutChannel" and event == expected_event}
-            if len(receipts) != 1:
+            if len(receipts) != 1 or app_receipts["testGatewayChildrenWithoutChannel", expected_event] != 1:
                 raise ValueError("Expected exactly one checked simulator receipt: " + expected_event)
     if any(event == "unexpected-handoff" for _, _, event in events):
         raise ValueError("Unexpected submission from a read-only or disabled control")
     for state in ("enable","disable"):
         receipts = {stamp for stamp, case, event in events
                     if case == "testDiffuserDirection" and event == f"diffuser-{state}"}
-        if len(receipts) != 1:
+        if len(receipts) != 1 or app_receipts["testDiffuserDirection", f"diffuser-{state}"] != 1:
             raise ValueError("Missing or duplicate diffuser receipt: " + state)
     actual = {Path(name).stem.split("_", 1)[0] for name in supplemental}
     if actual != expected or len(supplemental) != len(expected):
