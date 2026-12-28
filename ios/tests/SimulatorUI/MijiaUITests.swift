@@ -397,6 +397,75 @@ final class MijiaUITests: XCTestCase {
         }
     }
 
+    @MainActor func testSplitRowsStayReadOnly() {
+        let app = launch(mode:"split-panel")
+        signIn(app)
+        for name in ["panel","triple","double","neutral"] {
+            if name != "panel" {
+                app.terminate()
+                app.launchEnvironment["SMARTHOME_I1_MODE"] = "split-" + name
+                app.launch()
+            }
+            let normal = app.buttons["mijia-device"].firstMatch
+            XCTAssertTrue(normal.waitForExistence(timeout:12))
+            XCTAssertEqual(app.buttons.matching(identifier:"mijia-device").count,1)
+            XCTAssertTrue(normal.label.contains("示例主开关") && normal.label.contains("未核对"))
+            saveScreenshot("i1-card-split-" + name + "-portrait")
+            for label in ["同型主机分路","未标主机分路","零值主机分路","网关直连分路"] {
+                let row = device(label,in:app)
+                XCTAssertTrue(row.waitForExistence(timeout:5))
+                XCTAssertTrue(app.frame.contains(row.frame) && row.frame.height > 0)
+                XCTAssertFalse(row.label.contains("未核对"))
+                row.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+                XCTAssertFalse(app.buttons["是这台"].exists)
+                XCTAssertFalse(app.buttons[label].exists)
+                XCTAssertTrue(normal.isHittable)
+            }
+            touch("mijia-device",in:app)
+            XCTAssertTrue(app.staticTexts["是「示例主开关」吗？"].waitForExistence(timeout:6))
+            touch("不是",in:app)
+            XCTAssertTrue(normal.waitForExistence(timeout:5))
+            trace("split-" + name + "-verified")
+        }
+    }
+
+    @MainActor func testDiffuserDirection() {
+        let app = launch(mode:"diffuser-blocked")
+        signIn(app)
+        for scene in ["blocked","enable","disable"] {
+            if scene != "blocked" {
+                app.terminate()
+                app.launchEnvironment["SMARTHOME_I1_MODE"] = "diffuser-" + scene
+                app.launch()
+            }
+            XCTAssertTrue(device("示例香薰机",in:app).waitForExistence(timeout:12))
+            touch("mijia-device",in:app)
+            touch("是这台",in:app)
+            touch("mijia-more-controls",in:app)
+            let option = app.buttons["mijia-switch-815"].firstMatch
+            let initial = scene == "disable" ? "开启" : "关闭"
+            let known = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",initial),object:option)
+            XCTAssertEqual(XCTWaiter.wait(for:[known],timeout:8),.completed)
+            if !app.frame.contains(option.frame) { app.scrollViews.firstMatch.swipeUp() }
+            XCTAssertEqual(option.isEnabled,scene != "blocked")
+            if scene == "blocked" {
+                XCTAssertTrue(app.frame.contains(option.frame) && option.frame.height > 0)
+                app.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0))
+                    .withOffset(CGVector(dx:option.frame.midX,dy:option.frame.midY)).tap()
+                XCTAssertEqual(option.value as? String,"关闭")
+                XCTAssertFalse(app.staticTexts["没成功"].exists)
+            } else {
+                waitForHit(option)
+                option.tap()
+                let final = scene == "enable" ? "开启" : "关闭"
+                let done = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",final),object:option)
+                XCTAssertEqual(XCTWaiter.wait(for:[done],timeout:8),.completed)
+                XCTAssertFalse(app.staticTexts["没成功"].exists)
+            }
+            saveScreenshot("i1-card-diffuser-" + scene + "-portrait")
+        }
+    }
+
     @MainActor func testGatewayChildrenWithoutChannel() {
         let app = launch(mode:"gateway-hub-lamp")
         signIn(app)

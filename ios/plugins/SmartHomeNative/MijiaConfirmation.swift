@@ -105,6 +105,8 @@ extension MijiaInventory {
     }
 
     private func hasUniqueRoute(_ device: MijiaDevice) -> Bool {
+        // Also closes previously confirmed routes when reconciling old ledgers.
+        guard !device.malformedRoute, MijiaCommandTarget.canAddress(device.id) else { return false }
         if device.parentID != nil && parent(of: device)?.model?.isEmpty != false { return false }
         guard let parentID = device.parentID, let channel = device.channelID else { return true }
         return !devices.contains { $0.id != device.id && $0.parentID == parentID && $0.channelID == channel }

@@ -11,6 +11,11 @@ final class MijiaSimulator: MijiaSyntheticTransport {
     func submit(_ delivery: MijiaDelivery, session: MijiaSession) async throws -> JSON {
         guard enabled else { throw MijiaFailure.disconnected }
         // Exercise the device permission boundary; this class never posts to a network.
+        if splitProfile != nil || mode == "diffuser-blocked" {
+            // Neither negative scenario includes an intentional submission. Make
+            // any handoff observable even if final consumption would reject it.
+            MijiaFixtureTrace.record("unexpected-handoff")
+        }
         let body = try delivery.consume(session)
         if delivery.isAction {
             guard var action = body["params"] as? JSON, action.count == 3 else { throw MijiaFailure.invalid }
@@ -19,6 +24,14 @@ final class MijiaSimulator: MijiaSyntheticTransport {
             return ["code":0,"result":action]
         }
         guard var row = (body["params"] as? [JSON])?.first else { throw MijiaFailure.invalid }
+        if diffuser {
+            guard let p = MijiaCatalog.properties.first(where:{ $0.line == 815 }),
+                  (body["params"] as? [JSON])?.count == 1, row.count == 4,
+                  row["did"] as? String == mode, number(row["siid"]) == p.service, number(row["piid"]) == p.field,
+                  mode != "diffuser-blocked", p.decode(row["value"]) == (mode == "diffuser-enable" ? 1:0)
+            else { throw MijiaFailure.invalid }
+            MijiaFixtureTrace.record(mode)
+        }
         if let gateway {
             guard let params = body["params"] as? [JSON], params.count == 1, row.count == 4,
                   row["did"] as? String == mode, number(row["siid"]) == 2, number(row["piid"]) == 1,
@@ -41,7 +54,16 @@ final class MijiaSimulator: MijiaSyntheticTransport {
               let key = ["lamp":1314,"wall":644,"curtain":945,"plug":190][terms[2]] else { return nil }
         return (terms[1],model,terms[2],key)
     }
+    private var diffuser: Bool { ["diffuser-blocked","diffuser-enable","diffuser-disable"].contains(mode) }
+    private var splitProfile: MijiaProperty? {
+        guard let key = ["split-panel":394, "split-triple":973, "split-double":655, "split-neutral":671][mode]
+        else { return nil }
+        return MijiaCatalog.properties.first { $0.line == key }
+    }
     private var card: (MijiaProperty,String)? {
+        if diffuser, let p = MijiaCatalog.properties.first(where:{ $0.line == 809 }) {
+            return (p,"示例香薰机")
+        }
         let labels = [1314:"示例灯",168:"示例插座",394:"示例墙壁开关",1161:"示例空调",
                       1360:"示例净化器",1285:"示例音箱",1232:"示例电视",945:"示例窗帘",
                       1099:"示例洗衣机",1153:"热水器",179:"示例只读插座",1383:"示例风扇"]
@@ -93,7 +115,7 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                 let room: JSON = ["id":"401","name":"示例客厅","dids":[mode,"fixture-hub"]]
                 return ["homelist":[["id":"40","uid":"100","name":"示例屋","roomlist":[room]]]]
             }
-            if card != nil || mode == "guide-narrow" {
+            if card != nil || splitProfile != nil || mode == "guide-narrow" {
                 return ["homelist":[["id":"40","uid":"100","name":"示例屋","roomlist":[["id":"401","name":"示例客厅"]]]]]
             }
             if mode == "review-device" {
@@ -147,6 +169,24 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                 }
                 return ["device_info":examples]
             }
+            if let profile = splitProfile {
+                // Four negative rows, plus a near-match root that must remain interactive.
+                let root = mode + ".s12x"
+                func example(_ did:String,_ name:String) -> JSON {
+                    ["did":did,"name":name,"model":profile.model,"spec_type":profile.specs[0],
+                     "room_id":"401","isOnline":true]
+                }
+                var attached = example(root + ".s1","同型主机分路")
+                attached["parent_id"] = root
+                let missing = example(mode + ".s12","未标主机分路")
+                var zero = example(mode + ".s0","零值主机分路")
+                zero["parent_id"] = 0
+                var gatewayChild = example(mode + ".s003","网关直连分路")
+                gatewayChild["parent_id"] = "fixture-hub"
+                let hub: JSON = ["did":"fixture-hub","name":"示例网关","model":"lumi.gateway.v3",
+                                 "room_id":"401","isOnline":true]
+                return ["device_info":[attached,missing,zero,gatewayChild,example(root,"示例主开关"),hub]]
+            }
             if let gateway, let (p,name) = card {
                 let hub: JSON = ["did":"fixture-hub","name":"示例网关","model":gateway.model,"isOnline":true]
                 let child: JSON = ["did":mode,"parent_id":"fixture-hub","name":name,"model":p.model,
@@ -174,7 +214,9 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                         MijiaCatalog.additional(model:card.model,spec:spec)
                     if let p = candidates.first(where:{ !$0.isAction && $0.readable &&
                         $0.service == number(row["siid"]) && $0.field == number(row["piid"]) }) {
-                        let defaults:[Int:Double] = [1152:45,1163:24,1285:30,1235:18,1315:70,1383:2820,
+                        if diffuser && p.line == 809 && mode == "diffuser-disable" { return result }
+                        let defaults:[Int:Double] = [809:mode == "diffuser-enable" ? 1:0,
+                            815:mode == "diffuser-disable" ? 1:0,1152:45,1163:24,1285:30,1235:18,1315:70,1383:2820,
                             1305:MijiaPeriod(start:1320,end:420)!.packed]
                         let value = defaults[p.line] ?? (p.isSwitch ? 1 : p.choices.first.map(Double.init) ?? p.minimum)
                         result["value"] = try p.wireValue(value)

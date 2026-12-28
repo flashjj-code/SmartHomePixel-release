@@ -41,6 +41,7 @@ struct MijiaDevice: Identifiable, Equatable {
     var part: String?
     var channelID: String?
     var controlRestricted = false
+    var malformedRoute = false
 
     var specVersion: Int? {
         guard let parts = specType?.split(separator: ":", omittingEmptySubsequences: false),
@@ -60,13 +61,13 @@ struct MijiaInventory: Equatable {
     func parentReady(for device: MijiaDevice) -> Bool {
         guard device.parentID != nil else { return true }
         guard let hub = parent(of: device) else { return false }
-        return hub.online == true && !hub.controlRestricted && hub.model?.isEmpty == false
+        return hub.online == true && !hub.controlRestricted && !hub.malformedRoute && hub.model?.isEmpty == false
     }
 
     func canOpenControls(_ device: MijiaDevice) -> Bool {
         guard canIdentify(device), device.online == true, parentReady(for: device),
               let model = device.model, MijiaCatalog.hasControls(device) else { return false }
-        return !MijiaCommandTarget.splitReadOnly(model:model, parentModel:parent(of:device)?.model)
+        return !MijiaCommandTarget.splitReadOnly(did:device.id, model:model, parentModel:parent(of:device)?.model)
     }
 
     func parent(of device: MijiaDevice) -> MijiaDevice? {
@@ -138,10 +139,18 @@ struct MijiaInventoryReader {
                 if let room = row["room_id"], let id = try? identifier(room), roomIDs.contains(id) {
                     rooms.insert(id)
                 }
-                let parent = try row["parent_id"].flatMap { raw -> String? in
-                    if raw is NSNull || raw as? String == "" || number(raw) == 0 || raw as? String == "0" { return nil }
-                    return try identifier(raw)
+                // A malformed optional route must not fail the entire page or
+                // silently become a writable standalone target. Channel 0 is a
+                // discriminator; only parent_id uses zero as the absent sentinel.
+                var malformed = did == "0"
+                func routeID(_ raw: Any?) -> String? {
+                    guard let raw, !(raw is NSNull) else { return nil }
+                    guard let value = try? identifier(raw) else { malformed = true; return nil }
+                    return value
                 }
+                let raw = row["parent_id"]
+                let emptyParent = raw as? String == "" || number(raw) == 0 || raw as? String == "0"
+                let parent = emptyParent ? nil : routeID(raw)
                 var device = MijiaDevice(id: did, name: row["name"] as? String ?? "",
                     model: row["model"] as? String, specType: row["spec_type"] as? String, parentID: parent,
                     roomID: rooms.count == 1 ? rooms.first : nil, online: row["isOnline"] as? Bool)
@@ -154,9 +163,9 @@ struct MijiaInventoryReader {
                     !validFlag("canControl",true) || !validFlag("readOnly",false) ||
                     !validFlag("requiresAuthentication",false)
                 // Never derive a label or physical channel from a DID suffix or array index.
-                if let channel = row["channel_id"], !(channel is NSNull) {
-                    device.channelID = try identifier(channel)
-                }
+                device.channelID = routeID(row["channel_id"])
+                device.malformedRoute = malformed
+                if malformed { device.controlRestricted = true }
                 let labels = Set(["channel_name", "button_name"].compactMap {
                     (row[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 }.filter { !$0.isEmpty && !$0.allSatisfy(\.isNumber) && $0 != did &&
@@ -185,7 +194,7 @@ struct MijiaInventoryReader {
             let exactOutlet = outlet && row.specType.map {
                 MijiaCatalog.fields(model:row.model ?? "",spec:$0).contains(where:\.isPlugPower)
             } == true
-            return row.parentID == nil && row.specVersion != nil && row.online != false &&
+            return !row.malformedRoute && row.parentID == nil && row.specVersion != nil && row.online != false &&
                 (models.contains(row.model ?? "") || exactOutlet)
         }
         var result = inventory

@@ -22,10 +22,16 @@ struct MijiaCommandTarget: Equatable {
     // A split record is not an alias for every key on its parent. Without
     // a proven mapping use only the authoritative parent for duplicate controls.
     var splitReadOnly: Bool {
-        Self.splitReadOnly(model:identity.model, parentModel:identity.parentModel)
+        Self.splitReadOnly(did:identity.did, model:identity.model, parentModel:identity.parentModel)
     }
-    static func splitReadOnly(model: String, parentModel: String?) -> Bool {
-        parentModel != nil && (parentModel == model || model == "zimi.switch.dhkg05" ||
+    // Negative evidence only. Never interpret a suffix as an address, parent
+    // or channel number. The wire target is always the unmodified child DID.
+    static func canAddress(_ did: String) -> Bool {
+        !did.isEmpty && did != "0" && did.range(of: "[.]s[0-9]+$", options: .regularExpression) == nil
+    }
+    static func splitReadOnly(did: String, model: String, parentModel: String?) -> Bool {
+        guard canAddress(did) else { return true }
+        return parentModel != nil && (parentModel == model || model == "zimi.switch.dhkg05" ||
             model == "xiaomi.controller.86v1")
     }
     func permits(_ property: MijiaProperty, _ value: Double) -> Bool {
@@ -66,7 +72,8 @@ struct MijiaCommandTarget: Equatable {
     private func encode(_ session: MijiaSession) throws -> JSON {
         let check = validate
         validate = nil
-        guard !Task.isCancelled, session["userId"] == target.identity.account,
+        guard MijiaCommandTarget.canAddress(target.identity.did),
+              !Task.isCancelled, session["userId"] == target.identity.account,
               property.model == target.identity.model, property.specs.contains(target.spec),
               check?(session) == true else { throw MijiaFailure.unsafe }
         if property.isAction {
@@ -553,9 +560,12 @@ struct MijiaPrompt: Identifiable, Equatable {
     // consuming the one-shot delivery. This never queues an implicit power-on.
     private func prerequisites(_ d: Device, _ p: MijiaProperty, _ value: Double) -> Bool {
         switch p.line {
-        case 810,811,812,815,816,818: return true
-        case 813: return fresh(d,812) == 1
-        case 817: return fresh(d,809) == 1
+        case 810,811,812,816,818: return true
+        case 815:
+            // Turning this feature off is independent of the main switch.
+            return value == 0 || (!d.denied.contains(809) && fresh(d,809) == 1)
+        case 813: return !d.denied.contains(812) && fresh(d,812) == 1
+        case 817: return !d.denied.contains(809) && fresh(d,809) == 1
         case 1021: guard fresh(d,1015) == 2 else { return false }
         default: break
         }

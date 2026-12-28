@@ -1254,6 +1254,7 @@ private struct PropertySwitch: View {
         let target: Double = on ? 0 : 1
         let enabled = device.value(property) != nil && commands.selectable(device,property,target)
         let acknowledged = device.display[property.line] != nil && device.quietUntil[property.line] != nil
+        let blockedIncrease = property.line == 815 && target == 1 && !enabled
         Button {
             guard .now >= blockedUntil else { return }
             commands.tapSwitch(device,property,target)
@@ -1267,7 +1268,8 @@ private struct PropertySwitch: View {
                 .frame(width:44,height:44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(!enabled)
-        .opacity(enabled || acknowledged || (device.pending != nil && !device.slow && device.pending?.line != property.line) ? 1 : 0.45)
+        .opacity(!blockedIncrease && (enabled || acknowledged ||
+            (device.pending != nil && !device.slow && device.pending?.line != property.line)) ? 1 : 0.45)
         .accessibilityLabel(Text(label + (property.isPower ? "开关" : "")))
         .accessibilityIdentifier("mijia-switch-\(property.line)")
         .accessibilityValue(Text(device.value(property).map(property.display) ?? MijiaCopy.unknown))

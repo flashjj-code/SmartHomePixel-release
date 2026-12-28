@@ -34,6 +34,9 @@ import Foundation
     var gateway: String?
     var missingChannel = false
     var customDevices: [JSON]?
+    var homeEnvelope: JSON?
+    var deviceEnvelope: JSON?
+    var propertyEnvelope: [JSON]?
     var omitReadMetadata = false
     var duplicate = false
     var readCode = [Int:Int]()
@@ -55,11 +58,13 @@ import Foundation
     func read(_ api: ReadAPI, _ payload: JSON, session: MijiaSession) async throws -> Any {
         switch api {
         case .homes:
+            if let homeEnvelope { return homeEnvelope }
             let rooms: [JSON] = [["id":"7","name":"甲"],["id":"8","name":"乙"]]
             var homes: [JSON] = [["id":"20","uid":"100","name":"房","roomlist":rooms]]
             if twoHomes { homes.append(["id":"21","uid":"100","name":"乙屋","roomlist":rooms]) }
             return ["homelist":homes]
         case .devices:
+            if let deviceEnvelope { return deviceEnvelope }
             if let customDevices { return ["device_info":customDevices] }
             return ["device_info":devices.map { did -> JSON in
                 var row: JSON = ["did":did,"isOnline":true,"name":"示例"+did,"room_id":room,"model":fields[0].model,
@@ -75,6 +80,7 @@ import Foundation
                 return row
             }]
         case .properties:
+            if let propertyEnvelope { return propertyEnvelope }
             guard let params = payload["params"] as? [JSON] else { throw MijiaFailure.invalid }
             let output: [JSON] = try params.map { input -> JSON in
                 var row = input
@@ -760,6 +766,10 @@ import Foundation
         try await cardRules()
         try await endToEndOperations()
         try await scopeAudit()
+        try await splitDenials()
+        try await splitBoundaries()
+        try await optionalFields()
+        try await diffuserHandoff()
         try await gatewayChildren()
         try await offStateRules()
     }
@@ -1059,6 +1069,330 @@ import Foundation
         print("PASS prior hidden rows, heater and humidifier direction: \(stopped) attempts refused, zero sends; K1190 and TV confirmation")
     }
 
+    // Each row goes through the real inventory parser, first review, a fresh
+    // controller with an old receipt, and the same capability consumed by Cloud.
+    private static func splitDenials() async throws {
+        var leaks = 0
+        for (model,line) in [("M11",394),("M60",973),("M26",655),("M27",671)] {
+            let p = MijiaCatalog.properties.first { $0.line == line }!
+            for form in ["parent","missing","zero","gateway"] {
+                let did = "sample.s12"
+                let api = PropertyCloud(p.model,p.specs[0])
+                api.devices = [did]
+                api.useDeviceGate = true
+                var child:JSON = ["did":did,"model":p.model,"name":"示例按键","isOnline":true,
+                                  "spec_type":p.specs[0]]
+                let owner = form == "parent" || form == "gateway" ? "hub" : nil
+                let ownerModel = owner == nil ? nil : form == "parent" ? p.model : "lumi.gateway.v3"
+                if let owner { child["parent_id"] = owner }
+                if form == "zero" { child["parent_id"] = 0 }
+                var rows = [child]
+                if let owner, let ownerModel {
+                    rows.append(["did":owner,"model":ownerModel,"name":"示例主机","isOnline":true])
+                }
+                api.customDevices = rows
+                let store = TestStorage(), vault = MijiaVault(store)
+                try vault.logout()
+                try vault.save(credentials("100"))
+                let first = MijiaControl(api:api,vault:vault)
+                first.attach()
+                try await wait("split inventory") { first.state.load == .loaded }
+                guard let list = first.state.inventory, let item = list.devices.first else {
+                    throw Failure(message:"split record disappeared")
+                }
+                let opens = list.canOpenControls(item)
+                first.beginReview(did)
+                let reviews = first.state.review != nil
+                first.detach()
+
+                let key = MijiaIdentity(account:"100",region:"cn",home:"20",owner:"100",
+                                        did:did,model:p.model,parent:owner,parentModel:ownerModel)
+                let grant = UUID()
+                try vault.confirmations.replace([key:.init(identity:key,sourceRoom:nil,localRoom:nil,grant:grant)])
+                let ui = MijiaControl(api:api,vault:MijiaVault(store))
+                ui.attach()
+                try await wait("split old grant") { ui.state.load == .loaded }
+                ui.beginReview(did)
+                let restored = ui.state.review != nil || ui.confirmedIdentity(for:did) != nil ||
+                    ui.commandContext(did) != nil || ui.commands.devices[did] != nil
+                let target = MijiaCommandTarget(identity:key,spec:p.specs[0],room:nil,source:nil,grant:grant,epoch:UUID())
+                let permits = target.permits(p,0)
+                do {
+                    _ = try await api.submit(.adversarial(target,property:p,value:0),session:credentials("100"))
+                } catch MijiaFailure.unsafe {}
+                print("SPLIT",model,form,"open",opens,"review",reviews,"restored",restored,
+                      "permits",permits,"writes",api.calls.count)
+                if opens || reviews || restored || permits || !api.calls.isEmpty || api.rejectedAtBoundary != 1 {
+                    leaks += 1
+                }
+                ui.detach()
+            }
+        }
+        let base = MijiaCatalog.properties.first { $0.line == 809 }!
+        for spec in base.specs {
+            for main in [0.0,1,nil] as [Double?] {
+                for current in [0.0,1,nil] as [Double?] {
+                    let (ui,api,d,_) = try await fixture(809,spec:spec)
+                    api.useDeviceGate = true
+                    api.samples[809] = main
+                    api.samples[815] = current
+                    await ui.commands.read(d)
+                    let target:Double = current == 1 ? 0 : 1
+                    let p = d.field(815)!
+                    let expected = current != nil && (target == 0 || main == 1)
+                    let eligible = ui.commands.selectable(d,p,target)
+                    try await tap(ui,d,p,target)
+                    try await wait("K815 checked") { d.sent == nil }
+                    print("K815",spec.split(separator:":")[6],"main",main ?? -1,"own",current ?? -1,
+                          "eligible",eligible,"writes",api.calls.count)
+                    if expected != eligible || api.calls.count != (expected ? 1:0) ||
+                       api.calls.contains(where:{ $0.1 != 815 || $0.2 != target }) { leaks += 1 }
+                    ui.detach()
+                }
+            }
+        }
+        try check(leaks == 0,"split or K815 policy violations: \(leaks)")
+    }
+
+    private static func splitBoundaries() async throws {
+        let lamp = MijiaCatalog.properties.first { $0.line == 1314 }!
+        let media = MijiaCatalog.operations.first { $0.line == 1289 }!
+        let hub = "lumi.gateway.v3"
+        for did in ["sample.s0","sample.s2","sample.s002","sample.s1234567890123456789012",".s1","sample.s3.s4"] {
+            for p in [lamp,media] {
+                let api = PropertyCloud(p.model,p.specs[0])
+                api.devices = [did]
+                let key = MijiaIdentity(account:"100",region:"cn",home:"20",owner:"100",
+                    did:did,model:p.model,parent:nil,parentModel:nil)
+                let target = MijiaCommandTarget(identity:key,spec:p.specs[0],room:nil,source:nil,grant:UUID(),epoch:UUID())
+                try check(target.splitReadOnly && !target.permits(p,0),"suffix cannot be a write or action")
+                for gate in [true,false] {
+                    api.useDeviceGate = gate
+                    do {
+                        _ = try await api.submit(.adversarial(target,property:p,value:0),session:credentials("100"))
+                        throw Failure(message:"split bypass")
+                    } catch MijiaFailure.unsafe {}
+                }
+                try check(api.calls.isEmpty && api.rejectedAtBoundary == 2,"even fixture encoding refuses split suffix")
+            }
+        }
+        for did in ["sample","sample.s","sample.S1","sample.s1a","sample.s2.more","samples1","sample.s-1","sample.s+1"] {
+            let api = PropertyCloud(lamp.model,lamp.specs[0])
+            api.useDeviceGate = true
+            api.devices = [did]
+            let child: JSON = ["did":did,"name":"灯","model":lamp.model,"spec_type":lamp.specs[0],
+                               "isOnline":true,"parent_id":"hub"]
+            api.customDevices=[child,["did":"hub","model":hub,"isOnline":true]]
+            let store=TestStorage(),vault=MijiaVault(store)
+            try vault.logout()
+            try vault.save(credentials("100"))
+            let ui=MijiaControl(api:api,vault:vault)
+            ui.attach()
+            try await wait("similar inventory") { ui.state.load == .loaded }
+            let list=ui.state.inventory!
+            try check(list.canOpenControls(list.devices[0]),"similar, non-matching identifier hidden")
+            ui.beginReview(did)
+            guard let review=ui.state.review,ui.confirm(review,roomID:nil),
+                  let device=ui.commands.devices[did] else {throw Failure(message:"ordinary review")}
+            try await wait("ordinary read") { device.readings[lamp.line] != nil }
+            ui.commands.requestValue(device,lamp,0)
+            try await wait("ordinary write") { device.pending == nil && api.calls.count == 1 }
+            try check(api.calls.first?.0 == did,"similar identifier must not be rewritten")
+            ui.detach()
+        }
+        for beforeSend in [true,false] {
+            let (ui,api,d,store) = try await fixture(1314)
+            api.useDeviceGate = true
+            ui.commands.timeScale = 1
+            api.holdTransport = beforeSend
+            if !beforeSend { api.pauseOnce.insert(1314) }
+            ui.commands.requestValue(d,lamp,0)
+            try await wait("handoff") { beforeSend ? api.transports == 1 : api.paused[1314] != nil }
+            let changed: JSON = ["did":"sample.s12","name":"示例sample","model":lamp.model,
+                                 "spec_type":lamp.specs[0],"room_id":"7","isOnline":true]
+            api.customDevices = [changed]
+            ui.refresh()
+            try await wait("late scope") { ui.state.load == .loaded && ui.commands.devices.isEmpty }
+            api.holdTransport = false
+            if beforeSend { try await wait("pre-send route check") { api.rejectedAtBoundary == 1 } }
+            else {
+                api.paused.removeValue(forKey:1314)?.resume()
+                try await wait("late synthetic effect") { api.samples[1314] == 0 }
+            }
+            ui.beginReview("sample.s12")
+            let ledger = try MijiaVault(store).confirmations.read()
+            try check(ui.state.review == nil && ui.commandContext("sample.s12") == nil && ledger.isEmpty &&
+                      api.calls.count == (beforeSend ? 0:1) && api.calls.allSatisfy { $0.0 == "sample" } &&
+                      ui.commands.notice == nil,"no inheritance, no callback leak or replay")
+            ui.detach()
+        }
+        print("PASS split suffix: 6 patterns x property/action x two gates, 8 near-miss targets, stale handoff and late response")
+    }
+
+    private static func optionalFields() async throws {
+        let lamp = MijiaCatalog.properties.first { $0.line == 1314 }!
+        let api = PropertyCloud(lamp.model,lamp.specs[0])
+        let reader = MijiaInventoryReader(api:api,session:credentials("100"))
+        let home:JSON = ["id":20,"uid":100,"name":"屋"]
+        let room:JSON = ["id":7,"name":"房间","dids":["sample"]]
+        let item:JSON = ["did":"sample","name":"灯","spec_type":lamp.specs[0],"model":lamp.model,"isOnline":true]
+        let hub:JSON = ["did":"hub","model":"lumi.gateway.v3","isOnline":true]
+        var child=item
+        child["parent_id"]="hub"
+        func parsed(_ rows:[JSON], _ rooms:[JSON]=[]) async throws -> MijiaInventory {
+            var h=home
+            h["roomlist"]=rooms
+            api.homeEnvelope=["homelist":[h]]
+            api.deviceEnvelope=["device_info":rows]
+            let homes=try await reader.homes()
+            return try await reader.devices(in:homes[0])
+        }
+        for invalid:JSON in [[:],["homelist":NSNull()],["homelist":[["uid":100]]],
+                             ["homelist":[["id":20]]],["homelist":[home],"share_home_list":NSNull()],
+                             ["homelist":[home,["id":20,"uid":101]]],
+                             ["homelist":[["id":20,"uid":100,"roomlist":[room,room]]]]] {
+            api.homeEnvelope=invalid
+            do { _ = try await reader.homes(); throw Failure(message:"bad home envelope admitted") }
+            catch is MijiaFailure {}
+        }
+        api.homeEnvelope=["homelist":[home],"has_more":0]
+        let homes=try await reader.homes()
+        try check(homes.count==1 && homes[0].rooms.isEmpty,"missing rooms and shared list, zero page flag")
+        for invalid:JSON in [[:],["device_info":NSNull()],["device_info":0],["device_info":[item],"has_more":1],
+                             ["device_info":[item],"has_more":true,"max_did":""],
+                             ["device_info":[item],"has_more":true,"max_did":"repeat"],
+                             ["device_info":[item],"has_more":NSNull()]] {
+            api.deviceEnvelope=invalid
+            do { _ = try await reader.devices(in:homes[0]); throw Failure(message:"bad inventory envelope admitted") }
+            catch is MijiaFailure {}
+        }
+        for key in ["did","home_id"] {
+            for value:Any in ["",NSNull(),false] {
+                var r=item; r[key]=value
+                do { _ = try await parsed([r]); throw Failure(message:"invalid route field") }
+                catch is MijiaFailure {}
+            }
+        }
+        var duplicate=item; duplicate["parent_id"]="hub"
+        do { _ = try await parsed([item,duplicate,hub]); throw Failure(message:"different routes share an ID") }
+        catch MijiaFailure.identity {}
+        let deduplicated=try await parsed([item,item])
+        try check(deduplicated.devices.count==1,"identical row deduplication")
+        var conflict=child; conflict["room_id"]=8
+        let conflicting=try await parsed([conflict,hub],[room,["id":8,"name":"另一间"]])
+        try check(!conflicting.canOpenControls(conflicting.devices[0]),"conflicting room assignment")
+        for raw:Any in [NSNull(),"",0,"0"] {
+            var r=item; r["parent_id"]=raw; r["room_id"]=raw
+            let list=try await parsed([r])
+            try check(list.devices[0].parentID==nil && list.devices[0].roomID==nil &&
+                      list.canOpenControls(list.devices[0]),"normal root with absent optional metadata")
+            r["did"]="other.s11"
+            let split=try await parsed([r])
+            try check(!split.canOpenControls(split.devices[0]),"optional parent does not unmask suffix")
+        }
+        for key in ["canControl","readOnly","requiresAuthentication","isOnline"] {
+            for raw:Any in [NSNull(),"",0,1] {
+                var r=item; r[key]=raw
+                let list=try await parsed([r])
+                try check(!list.canOpenControls(list.devices[0]),"ill-typed flag \(key)")
+            }
+        }
+        for bad:Any in ["",NSNull(),0] {
+            for key in ["name","spec_type","model"] {
+                var r=item; r[key]=bad
+                let list=try await parsed([r])
+                try check(!list.canOpenControls(list.devices[0]),"invalid device metadata")
+            }
+        }
+        // An invalid optional routing value must not poison an unrelated row.
+        let validPeer:JSON = ["did":"peer","name":"另一盏灯","isOnline":true,
+                         "model":lamp.model,"spec_type":lamp.specs[0],"parent_id":"hub"]
+        for (field,bad) in [("channel_id","" as Any),("channel_id",false),("parent_id",false),
+                            ("did",0),("did","0")] {
+            var corrupt = child
+            corrupt[field]=bad
+            let list=try await parsed([corrupt,validPeer,hub])
+            try check(!list.canOpenControls(list.devices[0]) && list.identity(list.devices[0],account:"100") == nil &&
+                      list.canOpenControls(list.devices[1]),"invalid route isolated")
+        }
+        var unknown=child
+        unknown["channel_id"]=NSNull()
+        unknown["channel_name"]=" "
+        unknown["button_name"]=0
+        let unlabelled=try await parsed([unknown,hub],[room])
+        try check(unlabelled.devices[0].part==nil && unlabelled.devices[0].channelID==nil &&
+                  unlabelled.devices[0].roomID=="7" && unlabelled.canOpenControls(unlabelled.devices[0]),"room membership fallback")
+        unknown["channel_name"]="甲"
+        unknown["button_name"]="乙"
+        unknown["channel_id"]=0
+        var peer=unknown; peer["did"]="peer";peer["channel_id"]="0"
+        let twins=try await parsed([unknown,peer,hub])
+        try check(twins.devices[0].part==nil && twins.devices[0].channelID=="0" &&
+                  !twins.canOpenControls(twins.devices[0]) && !twins.canOpenControls(twins.devices[1]),"ambiguous labels and duplicate zero channel")
+        let wrongHome:JSON = ["id":21,"uid":100]
+        api.homeEnvelope=["homelist":[wrongHome]]
+        api.deviceEnvelope=["device_info":[["did":"sample","home_id":0]]]
+        do { _ = try await reader.devices(in:homes[0]); throw Failure(message:"home mismatch") }
+        catch MijiaFailure.identity {}
+        let (ui,cloud,d,_) = try await fixture(809)
+        let on:JSON=["did":"sample","siid":2,"piid":2,"code":0,"value":true]
+        let own:JSON=["did":"sample","siid":4,"piid":1,"code":0,"value":false]
+        let option=d.field(815)!
+        for key in ["did","siid","piid","code","value","datasource","exe_time"] {
+            for raw:Any? in [nil,NSNull(),"",0] {
+                var r=on
+                r[key]=raw
+                cloud.propertyEnvelope=[r,own]
+                await ui.commands.read(d)
+                let valid = key=="exe_time" || (key=="datasource" && (raw==nil || number(raw)==0)) ||
+                    (key=="code" && number(raw)==0)
+                try check(ui.commands.selectable(d,option,1)==valid,"read field \(key) eligibility")
+            }
+        }
+        cloud.propertyEnvelope=[on,on,own]
+        await ui.commands.read(d)
+        try check(!ui.commands.selectable(d,option,1) && cloud.calls.isEmpty,"ambiguous main reading")
+        ui.detach()
+        print("PASS optional fields: real envelope parsing, duplicate rows, rooms, split flags, channel zero, read metadata")
+    }
+
+    private static func diffuserHandoff() async throws {
+        let base=MijiaCatalog.properties.first { $0.line == 809 }!
+        for spec in base.specs {
+            for change in ["off","missing","stale","denied","self","refusal","disable"] {
+                let (ui,api,d,_) = try await fixture(809,spec:spec)
+                api.useDeviceGate = true
+                ui.commands.timeScale = 1
+                let item = d.field(815)!
+                let target:Double = change == "disable" ? 0 : 1
+                api.samples[809] = 1
+                api.samples[815] = 1-target
+                await ui.commands.read(d)
+                api.holdTransport = true
+                ui.commands.tapSwitch(d,item,target)
+                try await wait("pending K815") { api.transports == 1 }
+                switch change {
+                case "off": d.readings[809] = .init(value:0,when:.now)
+                case "stale": d.readings[809] = .init(value:1,when:.now - .seconds(15))
+                case "denied": d.denied.insert(809)
+                case "self": d.readings[815] = nil
+                case "refusal": api.results[815] = -704040003
+                default: d.readings[809] = nil
+                }
+                api.holdTransport = false
+                try await wait("K815 settled") { d.sent == nil }
+                let delivered = ["refusal","disable"].contains(change)
+                try check(api.calls.count == (delivered ? 1:0) && api.rejectedAtBoundary == (delivered ? 0:1) &&
+                          api.calls.allSatisfy { $0.1 == 815 && $0.2 == target },"K815 revalidation")
+                if change == "refusal" {
+                    try check(ui.commands.notice == "没成功" && d.value(item) == 0,"no optimistic residue")
+                }
+                ui.detach()
+            }
+        }
+        print("PASS K815 14 handoffs: main, self, lost permission, expiry, rejection and independent disable")
+    }
+
     private static func gatewayChildren() async throws {
         for hub in ["xiaomi.gateway.hub1","lumi.gateway.v3"] {
             for n in [1314,644,945,190] {
@@ -1242,7 +1576,7 @@ import Foundation
                         await ui.commands.read(d)
                         let target: Double = p.isAction ? 0 : p.isSwitch ? (api.samples[p.line] == 1 ? 0:1) :
                             (api.samples[p.line] == p.maximum ? p.minimum:p.maximum)
-                        let permitted = p.line == 817 ? main == 1 :
+                        let permitted = (p.line == 817 || (p.line == 815 && target == 1)) ? main == 1 :
                             (p.line == 813 ? light == 1 : (p.line != 812 || light != nil))
                         try check(ui.commands.selectable(d,p,target)==permitted,"M48 eligibility \(p.line)")
                         let before=api.calls.count

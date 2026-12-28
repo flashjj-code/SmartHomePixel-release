@@ -39,6 +39,8 @@ control_cards = {f"i1-card-{slug}-{edge}"
 control_cards |= {f"i1-card-{slug}-{edge}" for slug in ("small-menu","small-guide-end","speaker-more")
                   for edge in ("portrait","landscape")}
 control_cards.add("i1-card-speaker-advanced-landscape")
+control_cards |= {f"i1-card-split-{name}-portrait" for name in ("panel","triple","double","neutral")}
+control_cards |= {f"i1-card-diffuser-{state}-portrait" for state in ("blocked","enable","disable")}
 
 
 def attachments(value):
@@ -121,7 +123,8 @@ for folder, names in ((destination, index), (evidence, extra), (supplement, supp
 missed = []
 for case in ("testApprovedEmptyHome", "testApprovedLogoutFailure", "testApprovedLogoutDiagnostics",
              "testPhotoLoginHouseSwitchRefreshRestoreAndLogout", "testSupplementalViews", "testDeviceConfirmation",
-             "testApprovedGuideAndReadOnlyDevice", "testApprovedControlCards", "testGatewayChildrenWithoutChannel"):
+             "testApprovedGuideAndReadOnlyDevice", "testApprovedControlCards", "testGatewayChildrenWithoutChannel",
+             "testSplitRowsStayReadOnly", "testDiffuserDirection"):
     recorded = [event for _, test, event in events if test == case]
     if "reminder-hit" not in recorded:
         missed.append(case)
@@ -144,6 +147,13 @@ if test_status == 0:
                         if case == "testGatewayChildrenWithoutChannel" and event == expected_event}
             if len(receipts) != 1:
                 raise ValueError("Expected exactly one checked simulator receipt: " + expected_event)
+    if any(event == "unexpected-handoff" for _, _, event in events):
+        raise ValueError("Unexpected submission from a read-only or disabled control")
+    for state in ("enable","disable"):
+        receipts = {stamp for stamp, case, event in events
+                    if case == "testDiffuserDirection" and event == f"diffuser-{state}"}
+        if len(receipts) != 1:
+            raise ValueError("Missing or duplicate diffuser receipt: " + state)
     actual = {Path(name).stem.split("_", 1)[0] for name in supplemental}
     if actual != expected or len(supplemental) != len(expected):
         raise ValueError(f"Expected {len(expected)} supplemental screenshots, missing {sorted(expected - actual)}")
