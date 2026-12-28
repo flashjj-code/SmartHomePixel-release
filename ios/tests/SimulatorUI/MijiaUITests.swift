@@ -40,11 +40,14 @@ final class MijiaUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label == %@", "关闭"))
     }
 
-    @MainActor private func requireBackdrop(_ app: XCUIApplication, at coordinate: XCUICoordinate,
+    @MainActor private func requireBackdrop(_ app: XCUIApplication, at point: CGPoint,
                                            outside content: [XCUIElement], padding: CGFloat,
                                            file: StaticString = #filePath, line: UInt = #line) throws {
         try foreground(app, file: file, line: line)
-        let point = coordinate.screenPoint
+        // Compare app-space frames only. Keep screenPoint for rotation diagnostics.
+        let raw = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY)).screenPoint
+        print("I1_BACKDROP app=\(app.frame) point=\(point) screenPoint=\(raw)")
         let covers = closeButtons(app).allElementsBoundByIndex.filter {
             $0.identifier != "mijia-guide-close"
         }
@@ -218,7 +221,26 @@ final class MijiaUITests: XCTestCase {
             try need { XCTAssertTrue(button.isHittable, name) }
         } else {
             let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: button)
-            try need { XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: timeout), .completed, name) }
+            let result = XCTWaiter.wait(for: [hittable], timeout: timeout)
+            if result != .completed && (name == "是这台" || name == "不是") && button.exists {
+                // Retain the failed state before the one diagnostic tap can change it.
+                let suffix = "\(caseName)-card-before-\(issueNumber + 1)"
+                saveScreenshot("i1-failure-screen-" + suffix)
+                let tree = XCTAttachment(string: hierarchy(app))
+                tree.name = "i1-failure-hierarchy-" + suffix
+                tree.lifetime = .keepAlways
+                add(tree)
+                let question = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "是「")).firstMatch
+                let shown = question.exists
+                let area = button.frame
+                print("I1_CARD_FRAME \(area)")
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: area.midX - app.frame.minX, dy: area.midY - app.frame.minY)).tap()
+                let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: question)
+                trace(shown && XCTWaiter.wait(for: [gone], timeout: 3) == .completed ? "card-tap-fired" : "card-tap-dead")
+            }
+            // A diagnostic response never converts a failed wait into success or a second tap.
+            try need { XCTAssertEqual(result, .completed, name) }
         }
         if reminder {
             trace("reminder-hittable")
@@ -407,6 +429,20 @@ final class MijiaUITests: XCTestCase {
             try need { XCTAssertTrue(row.waitForExistence(timeout: 6)) }
             XCTAssertFalse(question.exists)
             XCTAssertTrue(row.label.contains("未核对"))
+            let copy = row.frame
+            try touch("mijia-device", in: app)
+            try need { XCTAssertTrue(question.waitForExistence(timeout: 6)) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            try foreground(app)
+            let rowIssues = issueNumber
+            try need {
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: copy.midX - app.frame.minX, dy: copy.midY - app.frame.minY)).tap()
+            }
+            try need { XCTAssertTrue(row.waitForExistence(timeout: 6)) }
+            XCTAssertFalse(question.exists)
+            XCTAssertTrue(row.label.contains("未核对"))
+            if issueNumber == rowIssues { trace("review-row-dismissed") }
             try touch("mijia-device", in: app)
             try need { XCTAssertTrue(question.waitForExistence(timeout: 6)) }
             assertCardIsolation(app)
@@ -592,7 +628,8 @@ final class MijiaUITests: XCTestCase {
                             let pad:CGFloat = edge == "portrait" ? 320 : 568
                             let tap = app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
                                 .withOffset(CGVector(dx:8-pad/2,dy:0))
-                            try requireBackdrop(app, at: tap, outside: [close, scroll], padding: 16)
+                            let point = CGPoint(x: app.frame.midX + 8 - pad/2, y: app.frame.midY)
+                            try requireBackdrop(app, at: point, outside: [close, scroll], padding: 16)
                             try need { tap.tap() }
                         } else {
                             saveScreenshot("i1-card-small-guide-end-"+edge)
@@ -1142,7 +1179,8 @@ final class MijiaUITests: XCTestCase {
             try turnLandscape(app)
             saveScreenshot("i1-18-logout-failure-landscape")
             let tap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.86))
-            try requireBackdrop(app, at: tap, outside: [
+            let point = CGPoint(x: app.frame.minX + app.frame.width * 0.08, y: app.frame.minY + app.frame.height * 0.86)
+            try requireBackdrop(app, at: point, outside: [
                 app.staticTexts["退出未完成"], app.buttons["诊断"], app.buttons["重试"]
             ], padding: 20)
             try need { tap.tap() }
@@ -1191,7 +1229,7 @@ final class MijiaUITests: XCTestCase {
         try need { XCTAssertTrue(dialog.waitForExistence(timeout: 5)) }
         let tap = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
             .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
-        try requireBackdrop(app, at: tap, outside: [
+        try requireBackdrop(app, at: point, outside: [
             dialog, app.buttons["取消"].firstMatch, app.buttons["保存"].firstMatch
         ], padding: 20)
         let before = issueNumber

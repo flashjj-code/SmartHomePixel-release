@@ -80,6 +80,12 @@ private struct TextButton: ButtonStyle {
     }
 }
 
+private final class IsolatedShell: UIViewController {
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+}
+
 // The visible background stays mounted. Only the child host crosses the UIKit
 // interaction/accessibility boundary, never a common ancestor of the dialog.
 @MainActor
@@ -97,7 +103,7 @@ private struct Isolated<Content: View>: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        let shell = UIViewController()
+        let shell = IsolatedShell()
         shell.view.backgroundColor = .clear
         let host = context.coordinator
         shell.addChild(host)
@@ -232,7 +238,7 @@ struct MijiaView: View {
             // Register dependencies here too: scroll and focus are consumed inside the other host.
             let _ = (room, scrollRequest, focusRequest, sideWidth, blockUntil, reduceMotion)
             ZStack(alignment: .topLeading) {
-                Wood.background.ignoresSafeArea()
+                Wood.background.saturation(overlay == .houses || state.review != nil ? 0.1 : 1).ignoresSafeArea()
                 Isolated(blocked: pageBlocked) {
                     ZStack(alignment: .topLeading) {
                         ZStack(alignment: .topLeading) {
@@ -303,17 +309,13 @@ struct MijiaView: View {
                             reviewPanel(request, device: device, row: rowFrame.rect, canvas: canvas, wide: wide)
                         }
                         if state.saveFailure != nil {
-                            Isolated(blocked: prompting) {
-                                Text(MijiaCopy.saveFailed).font(.system(size: 13, weight: .semibold))
-                                    .padding(.horizontal, 16).padding(.vertical, 10)
-                                    .modifier(WoodPlate(soft: .panel))
-                                    .foregroundStyle(Wood.ink)
-                                    .fixedSize()
-                                    .ignoresSafeArea()
-                            }
-                            .fixedSize()
-                            .frame(maxWidth: .infinity).padding(.top, wide ? 14 : 62)
-                            .allowsHitTesting(false)
+                            Text(MijiaCopy.saveFailed).font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .modifier(WoodPlate(soft: .panel))
+                                .accessibilityHidden(true)
+                                .accessibilityRepresentation { if !prompting { Text(MijiaCopy.saveFailed) } }
+                                .frame(maxWidth: .infinity).padding(.top, wide ? 14 : 62)
+                                .allowsHitTesting(false)
                         }
                     }
                 }
@@ -369,7 +371,6 @@ struct MijiaView: View {
             if let current, previous?.page != current.page {
                 more = false
                 advanced = false
-                cardHeight = 0
                 pickedRoom = state.inventory?.devices.first(where: { $0.id == current.identity.did })?.roomID
                 focusQuestion = true
             }
@@ -394,6 +395,7 @@ struct MijiaView: View {
                 screen.control.dismissPhotoReminder()
             } catch { return }
         }
+        .statusBarHidden()
     }
 
     @ViewBuilder private func page(wide: Bool) -> some View {
@@ -894,20 +896,19 @@ struct MijiaView: View {
         let up = !wide && above > below
         let limit = wide ? min(355, bottomEdge - topEdge) : max(above, below)
         let height = wide && sideWidth > 0 ? limit : min(max(44, limit), cardHeight > 0 ? cardHeight + 4 : max(44, limit))
-        let top = wide ? max(topEdge, min(row.midY - 42, bottomEdge - height))
+        let expands = selectedControls.map { d in d.all.contains { d.level($0) > 0 } } ?? false
+        let top = wide ? max(topEdge, min(row.midY - 42, bottomEdge - (expands ? limit : height)))
                        : (up ? row.minY - 6 - height : row.maxY + 6)
         let d = commands.devices[device.id]
-        Isolated(blocked: true) {
-            Self.deviceRow(d?.present(device) ?? device, status: device.confirmed ? d?.badge : MijiaCopy.unconfirmed,
-                           label: state.inventory?.displayName(device), detail:d?.rowDetail, dim:d?.heaterDimmed == true)
-                .frame(width: row.width, height: row.height)
-                .background(Wood.accent.opacity(0.1)).background(Wood.surface)
-                .foregroundStyle(Wood.ink)
-                .ignoresSafeArea()
-        }
-        .frame(width: row.width, height: row.height, alignment: .topLeading)
-        .position(x: row.midX, y: row.midY)
-        .allowsHitTesting(false)
+        Self.deviceRow(d?.present(device) ?? device, status: device.confirmed ? d?.badge : MijiaCopy.unconfirmed,
+                       label: state.inventory?.displayName(device), detail:d?.rowDetail, dim:d?.heaterDimmed == true)
+            .frame(width: row.width, height: row.height)
+            .background(Wood.accent.opacity(0.1)).background(Wood.surface)
+            // Hide the copy before replacing its accessibility representation.
+            .accessibilityHidden(true)
+            .accessibilityRepresentation { EmptyView() }
+            .position(x: row.midX, y: row.midY)
+            .allowsHitTesting(false)
         HStack(alignment: .top, spacing: 0) {
             MijiaScroll(vertical: true, card: true) {
                 reviewContent(request, device: device, wide:wide)
@@ -937,6 +938,7 @@ struct MijiaView: View {
         .accessibilityAction(.escape) { dismissReview() }
         .onAppear { focusQuestion = true }
         .allowsHitTesting(commands.prompt == nil)
+        .accessibilityElement(children: commands.prompt == nil ? .contain : .ignore)
         .accessibilityHidden(commands.prompt != nil)
     }
 
@@ -1395,6 +1397,14 @@ private struct WoodPlate: ViewModifier {
 import SwiftUI
 
 private extension MijiaCommands.Device {
+    func level(_ p: MijiaProperty) -> Int {
+        if p.line == 387 && !presented.contains(where:{ [394,397,400].contains($0.line) }) { return 0 }
+        if MijiaCard.front.contains(p.line) { return 0 }
+        return MijiaCard.more.contains(p.line) ? 1 : 2
+    }
+    var all: [MijiaProperty] {
+        presented.filter { $0 != header && !$0.isRing && !$0.isTime }
+    }
     var badge: String? {
         if unknown || blocked { return MijiaCopy.unknown }
         if slow { return MijiaCopy.executing }
@@ -1456,23 +1466,15 @@ private struct PropertyFields: View {
     let wide: Bool
     let blockedUntil: ContinuousClock.Instant
 
-    private func level(_ p: MijiaProperty) -> Int {
-        if p.line == 387 && !device.presented.contains(where:{ [394,397,400].contains($0.line) }) { return 0 }
-        if MijiaCard.front.contains(p.line) { return 0 }
-        return MijiaCard.more.contains(p.line) ? 1 : 2
-    }
     private func group(_ p: MijiaProperty) -> String? {
         MijiaCard.advanced.first { $0.1.contains(p.line) }?.0
     }
-    private var all: [MijiaProperty] {
-        device.presented.filter { $0 != device.header && !$0.isRing && !$0.isTime }
-    }
     var body: some View {
-        let regular = all.filter { level($0) == 1 }
-        let extra = all.filter { level($0) == 2 }
+        let regular = device.all.filter { device.level($0) == 1 }
+        let extra = device.all.filter { device.level($0) == 2 }
         VStack(alignment:.leading,spacing:4) {
             if !side {
-                rows(all.filter { level($0) == 0 })
+                rows(device.all.filter { device.level($0) == 0 })
                 if !regular.isEmpty || !extra.isEmpty {
                     Button {
                         more.toggle()
