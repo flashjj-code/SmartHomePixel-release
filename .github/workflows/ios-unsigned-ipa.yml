@@ -124,6 +124,24 @@ jobs:
           grep -q '^STALE_SESSION: PASS' "$RUNNER_TEMP/stale-session-check.log"
           "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/scan_overlay_check.gd 2>&1 | tee "$RUNNER_TEMP/scan-overlay-check.log"
           grep -q '^SCAN_OVERLAY: PASS' "$RUNNER_TEMP/scan-overlay-check.log"
+      - id: i1_test_build
+        name: Build I1 test bundles for the arm64 simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/i1-ui"
+          exec > >(tee "$RUNNER_TEMP/i1-ui/test-build.log") 2>&1
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          cd ios/tests/SimulatorUI
+          xcodegen generate
+          # Neither test bundle links the Godot engine. Install the app separately at test time.
+          dd="$RUNNER_TEMP/i1-uitest-dd"
+          xcodebuild build-for-testing -project SmartHomePixelI1Tests.xcodeproj -scheme MijiaUITests \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
+          plans=("$dd"/Build/Products/*.xctestrun)
+          test "${#plans[@]}" -eq 1 && test -s "${plans[0]}" || exit 1
+          echo "I1_TEST_RUN=${plans[0]}" >> "$GITHUB_ENV"
       - id: sim_engine
         name: Build arm64 simulator engine
         timeout-minutes: 25
@@ -542,12 +560,12 @@ jobs:
       - id: i1_ui
         if: ${{ !cancelled() && steps.sim_engine.outcome == 'success' }}
         name: Tap the I1 controls on a fresh iPhone simulator
+        timeout-minutes: 120
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/i1-ui"
           exec > >(tee "$RUNNER_TEMP/i1-ui/setup.log") 2>&1
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           result="$RUNNER_TEMP/i1.xcresult"
           # Older Bash treats an empty array as unset under nounset.
           args=(-resultBundlePath "$result")
@@ -591,11 +609,11 @@ jobs:
             xcrun otool -l "$I1_SIM_APP/SmartHomePixel" | grep -E 'sectname (__entitlements|__ents_der)' || true
           fi
           cd ios/tests/SimulatorUI
-          xcodegen generate
           status=0
-          xcodebuild test -project SmartHomePixelI1Tests.xcodeproj -scheme MijiaUITests \
+          xcodebuild test-without-building -xctestrun "${I1_TEST_RUN:?}" \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/i1-uitest-dd" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 900 \
+            -maximum-test-execution-time-allowance 900 \
             "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" || status=$?
           collect_timeline
           if [ -d "$result" ]; then
@@ -619,7 +637,7 @@ jobs:
           fi
           exit "$status"
       - name: Upload I1 simulator evidence
-        if: ${{ !cancelled() && steps.i1_ui.outcome != 'skipped' }}
+        if: ${{ !cancelled() && (steps.i1_ui.outcome != 'skipped' || steps.i1_test_build.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: SmartHomePixel-I1-simulator

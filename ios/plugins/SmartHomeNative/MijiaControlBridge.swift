@@ -47,7 +47,8 @@ public final class MijiaControlBridge: NSObject {
         super.init()
         #if targetEnvironment(simulator)
         if fixture {
-            screen.compactGuideFixture = fixtureMode == "guide-narrow"
+            screen.compactFixture = fixtureMode == "guide-narrow" ||
+                (fixtureMode == "card-1285" && ProcessInfo.processInfo.environment["SMARTHOME_I1_COMPACT_CARD"] == "1")
             screen.simulatedBadge = { home, device in
                 switch (home, device) {
                 case ("20", "1001"): return MijiaCopy.executing

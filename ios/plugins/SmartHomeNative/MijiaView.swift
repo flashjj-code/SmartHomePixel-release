@@ -14,7 +14,7 @@ final class MijiaScreen: ObservableObject {
     var openMijia: () -> Void = {}
     var settings: () -> Void = {}
     #if targetEnvironment(simulator)
-    var compactGuideFixture = false
+    var compactFixture = false
     var simulatedBadge: (String, String) -> String? = { _, _ in nil }
     #endif
 
@@ -119,7 +119,7 @@ struct MijiaView: View {
 
     var body: some View {
         #if targetEnvironment(simulator)
-        if screen.compactGuideFixture {
+        if screen.compactFixture {
             // Constrain the actual view inside the simulator's safe area. No alternate UI.
             GeometryReader { bounds in
                 let wide = bounds.size.width > bounds.size.height
@@ -149,6 +149,7 @@ struct MijiaView: View {
                 }
                 .saturation(overlay == .houses || state.review != nil ? 0.1 : 1)
                 .allowsHitTesting(!pageBlocked)
+                .accessibilityElement(children: pageBlocked ? .ignore : .contain)
                 .accessibilityHidden(pageBlocked)
                 if state.page == .home, state.homes.count > 1, let selected = state.selected {
                     houseSwitcher(selected.name, wide: wide)
@@ -198,7 +199,7 @@ struct MijiaView: View {
                 if let request = state.review,
                    let device = state.inventory?.devices.first(where: { $0.id == request.identity.did }) {
                     GeometryReader { geometry in
-                        reviewBackdrop
+                        reviewBackdrop(canvas: canvas, wide: wide)
                         if let anchor {
                             reviewPanel(request, device: device, row: geometry[anchor], canvas: canvas, wide: wide)
                         }
@@ -731,8 +732,14 @@ struct MijiaView: View {
         screen.control.cancelReview()
     }
 
-    private var reviewBackdrop: some View {
-        ZStack(alignment: .topLeading) {
+    private func reviewBackdrop(canvas: GeometryProxy, wide: Bool) -> some View {
+        // Keep the button behind the card. A 553 pt panel leaves only 15 pt on a 568 pt canvas.
+        let narrow = wide && canvas.size.width - (238 + sideWidth) < 44
+        let bottomGap = max(0, 25 - canvas.safeAreaInsets.bottom)
+        let placeAtBottom = narrow && bottomGap > 22
+        // Aim halfway into the exposed bottom strip or, if too shallow, the 10 pt top strip.
+        let activationY: CGFloat = narrow ? (placeAtBottom ? 44 - bottomGap / 2 : 5) / 44 : 0.5
+        return ZStack(alignment: placeAtBottom ? .bottomTrailing : .topTrailing) {
             Wood.veil.ignoresSafeArea().contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -748,9 +755,12 @@ struct MijiaView: View {
                 Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
+            .accessibilityActivationPoint(UnitPoint(x: 0.5, y: activationY))
             .allowsHitTesting(commands.prompt == nil)
             .accessibilityHidden(commands.prompt != nil)
         }
+        // The shifted list can request more width than the viewport.
+        .frame(width: canvas.size.width, height: canvas.size.height)
     }
 
     @ViewBuilder private func reviewPanel(_ request: MijiaReview, device: MijiaDevice,
@@ -800,6 +810,7 @@ struct MijiaView: View {
         .accessibilityAction(.escape) { dismissReview() }
         .onAppear { focusQuestion = true }
         .allowsHitTesting(commands.prompt == nil)
+        .accessibilityElement(children: commands.prompt == nil ? .contain : .ignore)
         .accessibilityHidden(commands.prompt != nil)
     }
 
