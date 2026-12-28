@@ -6,6 +6,7 @@ final class MijiaUITests: XCTestCase {
     @MainActor private var caseName = ""
     @MainActor private var collecting = false
     @MainActor private var issueNumber = 0
+    @MainActor private var moreQuery = 0
 
     // The assertion itself reports the original file/line and captures the failure.
     // Only prerequisites for the next action stop a scenario.
@@ -63,7 +64,32 @@ final class MijiaUITests: XCTestCase {
         }
     }
 
-    @MainActor private func checkHiddenList(_ app: XCUIApplication) {
+    @MainActor private func checkHiddenList(_ app: XCUIApplication, guide: Bool = false) {
+        moreQuery += 1
+        let matches = app.buttons.matching(identifier: "更多").allElementsBoundByIndex
+        // Only fixture literals. Never print the accessibility value or an unrestricted snapshot.
+        let allowed: Set<String> = ["", "更多", "关闭", "使用说明", "拍房间", "刷新设备", "退出登录",
+                                    "ellipsis", "mijia-more-controls", "mijia-guide-close", "mijia-device"]
+        let prefix = "I1_MORE \(caseName) query=\(moreQuery) guide=\(guide) count=\(matches.count)"
+        var details = [prefix]
+        for (index, match) in matches.enumerated() {
+            guard let node = try? match.snapshot() else {
+                details.append("\(prefix) index=\(index) snapshot unavailable")
+                continue
+            }
+            let id = allowed.contains(node.identifier) ? node.identifier : "[redacted]"
+            let label = allowed.contains(node.label) ? node.label : "[redacted]"
+            details.append("\(prefix) index=\(index) frame=\(node.frame) id=[\(id)] label=[\(label)]")
+        }
+        // The existing evidence exporter preserves the runner log but filters custom attachments.
+        let report = details.joined(separator: "\n")
+        print(report)
+        if !matches.isEmpty {
+            let attachment = XCTAttachment(string: report)
+            attachment.name = "i1-more-matches"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
         XCTAssertFalse(app.buttons["更多"].exists)
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "mijia-device").count, 0)
     }
@@ -473,7 +499,7 @@ final class MijiaUITests: XCTestCase {
                     try touch("使用说明",in:app)
                     try need { XCTAssertTrue(app.staticTexts["首次核对"].waitForExistence(timeout:5)) }
                     XCTAssertEqual(app.staticTexts.matching(identifier:"使用说明").count,1)
-                    checkHiddenList(app)
+                    checkHiddenList(app, guide: true)
                     saveScreenshot("i1-card-guide-"+edge)
                     let end = app.staticTexts["网关和路由器本身只能看，要操作请用米家。"]
                     let scroll = app.scrollViews.containing(.staticText, identifier: "首次核对").firstMatch
@@ -502,7 +528,7 @@ final class MijiaUITests: XCTestCase {
                     try touch("更多",in:app)
                     try touch("使用说明",in:app)
                     try need { XCTAssertTrue(app.staticTexts["首次核对"].waitForExistence(timeout:6)) }
-                    checkHiddenList(app)
+                    checkHiddenList(app, guide: true)
                     try touch("mijia-guide-close",in:app)
                     try need { XCTAssertTrue(marker.waitForExistence(timeout:6)) }
                 }
@@ -543,13 +569,14 @@ final class MijiaUITests: XCTestCase {
                             XCTAssertTrue(item.isEnabled)
                             XCTAssertTrue(app.frame.contains(item.frame))
                             XCTAssertGreaterThanOrEqual(item.frame.minY,bottom)
-                            XCTAssertGreaterThanOrEqual(item.frame.height,44)
+                            // The 44 pt frame can round to 43.99999999999997 in the AX snapshot.
+                            XCTAssertGreaterThanOrEqual(item.frame.height, 44 - 0.001)
                             bottom = item.frame.maxY
                         }
                         if !backdrop { saveScreenshot("i1-card-small-menu-"+edge) }
                         try touch("使用说明",in:app)
                         try need { XCTAssertTrue(app.staticTexts["首次核对"].waitForExistence(timeout: 6)) }
-                        checkHiddenList(app)
+                        checkHiddenList(app, guide: true)
                         let close = app.buttons["mijia-guide-close"]
                         try waitForHit(close)
                         let end = app.staticTexts["网关和路由器本身只能看，要操作请用米家。"]
@@ -750,6 +777,68 @@ final class MijiaUITests: XCTestCase {
         try need { XCTAssertTrue(row.waitForExistence(timeout: 6)) }
         XCTAssertFalse(app.buttons["唤醒"].exists)
         XCTAssertFalse(close.exists)
+
+        // Reopen the same confirmed card to exercise the exposed bottom strip separately.
+        try touch("mijia-device", in: app)
+        try touch("mijia-more-controls", in: app)
+        try waitForHit(app.buttons["播放音乐"].firstMatch)
+        try touch("不常用", in: app)
+        try need { XCTAssertTrue(app.buttons["唤醒"].waitForExistence(timeout: 6)) }
+        assertCardIsolation(app)
+        try need { XCTAssertEqual(closeButtons(app).count, 1) }
+        try readyToAct(close, in: app)
+        let frame = close.frame
+        let point = CGPoint(x: frame.midX, y: frame.minY + 31.5)
+        try need { XCTAssertTrue(frame.contains(point) && app.frame.contains(point)) }
+        try need { XCTAssertGreaterThan(frame.midY, app.frame.midY) }
+        let tap = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
+        trace("compact-close-point-tap")
+        let before = issueNumber
+        try need { tap.tap() }
+        try need { XCTAssertTrue(row.waitForExistence(timeout: 6)) }
+        XCTAssertFalse(app.buttons["唤醒"].exists)
+        XCTAssertFalse(close.exists)
+        if issueNumber == before { trace("compact-close-point-dismissed") }
+    }
+
+    @MainActor private func confirmUSBOff(_ app: XCUIApplication, name: String) throws {
+        let usb = app.buttons["mijia-switch-168"].firstMatch
+        let title = app.buttons[name].firstMatch
+        try need { XCTAssertEqual(usb.value as? String, "开启") }
+        try need { XCTAssertEqual(title.value as? String, "usb-0-0") }
+        try touch("mijia-switch-168", in: app)
+        let dialog = app.staticTexts["关闭 USB 供电？"]
+        try need { XCTAssertTrue(dialog.waitForExistence(timeout: 5)) }
+        let cancel = app.buttons["取消"].firstMatch
+        try need { XCTAssertTrue(cancel.exists) }
+        let left = cancel.frame
+        // The full-screen dismiss veil has the same label as the affirmative button.
+        let targets = closeButtons(app).allElementsBoundByIndex.filter {
+            let frame = $0.frame
+            return frame.minX > left.maxX && abs(frame.midY - left.midY) <= 1 &&
+                abs(frame.width - left.width) <= 1 && abs(frame.height - left.height) <= 1
+        }
+        try need { XCTAssertEqual(targets.count, 1) }
+        let confirm = targets[0]
+        try readyToAct(confirm, in: app)
+        trace("usb-confirm-tap")
+        let before = issueNumber
+        try need { confirm.tap() }
+        let off = NSPredicate(format: "enabled == true AND value == %@", "关闭")
+        let written = NSPredicate(format: "value == %@", "usb-1-1")
+        try need {
+            XCTAssertEqual(XCTWaiter.wait(for: [
+                XCTNSPredicateExpectation(predicate: off, object: usb),
+                XCTNSPredicateExpectation(predicate: written, object: title)
+            ], timeout: 8), .completed)
+        }
+        XCTAssertFalse(dialog.exists)
+        XCTAssertFalse(app.buttons["mijia-switch-167"].exists)
+        XCTAssertFalse(app.staticTexts["没成功"].exists)
+        XCTAssertEqual(usb.value as? String, "关闭")
+        XCTAssertEqual(title.value as? String, "usb-1-1")
+        if issueNumber == before { trace("usb-off-once-verified") }
     }
 
     @MainActor func testApprovedControlCards() {
@@ -813,6 +902,8 @@ final class MijiaUITests: XCTestCase {
                         XCTAssertFalse(app.staticTexts["关闭 USB 供电？"].exists)
                         XCTAssertTrue(app.buttons["mijia-switch-168"].isHittable)
                         assertCardIsolation(app)
+                        XCTAssertEqual(app.buttons[name].firstMatch.value as? String, "usb-0-0")
+                        XCTAssertEqual(app.buttons["mijia-switch-168"].firstMatch.value as? String, "开启")
                         if issueNumber == dismissedIssues { trace("command-dismissed") }
                     }
                     saveScreenshot("i1-card-"+slug+"-portrait")
@@ -831,6 +922,7 @@ final class MijiaUITests: XCTestCase {
                     try turnLandscape(app)
                     XCTAssertTrue(app.buttons[name].exists)
                     saveScreenshot("i1-card-"+slug+"-landscape")
+                    if line == 168 { try confirmUSBOff(app, name: name) }
                     if line == 1285 {
                         try touch("mijia-more-controls",in:app)
                         try waitForHit(app.buttons["播放音乐"].firstMatch)
@@ -1085,6 +1177,42 @@ final class MijiaUITests: XCTestCase {
         }
     }
 
+    @MainActor private func checkPhotoBackdrop(_ app: XCUIApplication) throws {
+        let back = app.buttons["返回"].firstMatch
+        let entry = app.buttons["保存到相册"].firstMatch
+        try need { XCTAssertTrue(entry.waitForExistence(timeout: 8)) }
+        try readyToAct(back, in: app)
+        let frame = back.frame
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        let loginCount = entry.value as? String
+        try need { XCTAssertTrue(loginCount?.hasPrefix("login-") == true) }
+        try touch("保存到相册", in: app)
+        let dialog = app.staticTexts["保存到相册？"]
+        try need { XCTAssertTrue(dialog.waitForExistence(timeout: 5)) }
+        let tap = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
+        try requireBackdrop(app, at: tap, outside: [
+            dialog, app.buttons["取消"].firstMatch, app.buttons["保存"].firstMatch
+        ], padding: 20)
+        let before = issueNumber
+        trace("photo-backdrop-tap")
+        try need { tap.tap() }
+        let present = NSPredicate(format: "exists == true")
+        let absent = NSPredicate(format: "exists == false")
+        try need {
+            XCTAssertEqual(XCTWaiter.wait(for: [
+                XCTNSPredicateExpectation(predicate: absent, object: dialog),
+                XCTNSPredicateExpectation(predicate: present, object: app.staticTexts["相册扫码"]),
+                XCTNSPredicateExpectation(predicate: present, object: entry)
+            ], timeout: 5), .completed)
+        }
+        XCTAssertFalse(dialog.exists)
+        XCTAssertTrue(app.staticTexts["相册扫码"].exists)
+        XCTAssertTrue(entry.exists)
+        XCTAssertEqual(entry.value as? String, loginCount)
+        if issueNumber == before { trace("photo-backdrop-dismissed") }
+    }
+
     @MainActor func testApprovedPhotoDenied() {
         scene {
             let app = try launch(mode: "photo-denied")
@@ -1096,6 +1224,7 @@ final class MijiaUITests: XCTestCase {
             try turnLandscape(app)
             saveScreenshot("i1-17-photo-denied-landscape")
             try touch("去设置", in: app)
+            try checkPhotoBackdrop(app)
             try touch("保存到相册", in: app)
             try need { XCTAssertTrue(app.staticTexts["保存到相册？"].exists) }
             try touch("取消", in: app)

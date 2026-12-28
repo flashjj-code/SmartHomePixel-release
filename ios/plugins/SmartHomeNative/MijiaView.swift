@@ -80,6 +80,95 @@ private struct TextButton: ButtonStyle {
     }
 }
 
+// The visible background stays mounted. Only the child host crosses the UIKit
+// interaction/accessibility boundary, never a common ancestor of the dialog.
+@MainActor
+private struct Isolated<Content: View>: UIViewControllerRepresentable {
+    let blocked: Bool
+    let content: Content
+
+    init(blocked: Bool, @ViewBuilder content: () -> Content) {
+        self.blocked = blocked
+        self.content = content()
+    }
+
+    func makeCoordinator() -> UIHostingController<Content> {
+        UIHostingController(rootView: content)
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let shell = UIViewController()
+        shell.view.backgroundColor = .clear
+        let host = context.coordinator
+        shell.addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.frame = shell.view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shell.view.addSubview(host.view)
+        host.didMove(toParent: shell)
+        applyIsolation(shell, host)
+        return shell
+    }
+
+    func updateUIViewController(_ shell: UIViewController, context: Context) {
+        let host = context.coordinator
+        host.rootView = content
+        applyIsolation(shell, host)
+    }
+
+    private func applyIsolation(_ shell: UIViewController, _ host: UIHostingController<Content>) {
+        host.view.accessibilityElementsHidden = blocked
+        host.view.isUserInteractionEnabled = !blocked
+        shell.view.isUserInteractionEnabled = !blocked
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: UIViewController,
+                      context: Context) -> CGSize? {
+        if let width = proposal.width, let height = proposal.height {
+            return CGSize(width: width, height: height)
+        }
+        // A toast owns only its rounded plate, not a transparent full-screen hit area.
+        return context.coordinator.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(
+            by: UIView.layoutFittingExpandedSize))
+    }
+}
+
+#if targetEnvironment(simulator)
+// Preserve the controls' own labels and switch values. These two buttons have no value of their own.
+private struct FixtureValue: ViewModifier {
+    let mode: String
+    let value: String
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let env = ProcessInfo.processInfo.environment
+        if env["SMARTHOME_I1_FIXTURE"] == "1" && env["SMARTHOME_I1_MODE"] == mode {
+            content.accessibilityValue(Text(value))
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+private struct FocusRequest: Equatable {
+    enum Target: Equatable { case menu, row(String) }
+    let id = UUID()
+    let target: Target
+}
+
+private struct FocusTarget: ViewModifier {
+    let request: FocusRequest?
+    let target: FocusRequest.Target
+    @AccessibilityFocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content.accessibilityFocused($focused)
+            .onChange(of: request) { value in
+                if value?.target == target { focused = true }
+            }
+    }
+}
+
 struct MijiaView: View {
     @ObservedObject var screen: MijiaScreen
     @State private var overlay: Panel?
@@ -95,9 +184,9 @@ struct MijiaView: View {
     @State private var advanced = false
     @State private var hold: Task<Void, Never>?
     @State private var movedOff = false
-    @AccessibilityFocusState private var focusedRow: String?
+    @State private var focusRequest: FocusRequest?
+    @State private var rowFrame: RowFrame?
     @AccessibilityFocusState private var focusQuestion: Bool
-    @AccessibilityFocusState private var focusMenu: Bool
     @AccessibilityFocusState private var focusGuide: Bool
     @State private var guideHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -137,23 +226,29 @@ struct MijiaView: View {
     private var content: some View {
         GeometryReader { canvas in
             let wide = canvas.size.width > canvas.size.height
-            // A command confirmation can cover the list or its review card.
-            // Never re-enable hit testing or accessibility on a common ancestor
-            // of a modal and the page that it has just hidden.
             let prompting = commands.prompt != nil
             let pageBlocked = overlay != nil || showCleanup || state.review != nil || prompting
+            let choosing = overlay == .houses && !prompting
+            // Register dependencies here too: scroll and focus are consumed inside the other host.
+            let _ = (room, scrollRequest, focusRequest, sideWidth, blockUntil, reduceMotion)
             ZStack(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    Wood.background.ignoresSafeArea()
-                    page(wide: wide)
+                Wood.background.ignoresSafeArea()
+                Isolated(blocked: pageBlocked) {
+                    ZStack(alignment: .topLeading) {
+                        ZStack(alignment: .topLeading) {
+                            Wood.background
+                            page(wide: wide)
+                        }
+                        .saturation(overlay == .houses || state.review != nil ? 0.1 : 1)
+                        if !choosing { switcher(wide: wide) }
+                    }
+                    .frame(width: canvas.size.width, height: canvas.size.height, alignment: .topLeading)
+                    .coordinateSpace(name: "mijia-page")
+                    .foregroundStyle(Wood.ink)
+                    .ignoresSafeArea()
                 }
-                .saturation(overlay == .houses || state.review != nil ? 0.1 : 1)
-                .allowsHitTesting(!pageBlocked)
-                .accessibilityElement(children: pageBlocked ? .ignore : .contain)
-                .accessibilityHidden(pageBlocked)
-                if state.page == .home, state.homes.count > 1, let selected = state.selected {
-                    houseSwitcher(selected.name, wide: wide)
-                }
+                .frame(width: canvas.size.width, height: canvas.size.height, alignment: .topLeading)
+                if choosing { switcher(wide: wide).zIndex(1) }
                 if let overlay, !prompting {
                     panel(overlay, wide: wide, canvas: canvas)
                 } else if showCleanup && !prompting {
@@ -172,44 +267,53 @@ struct MijiaView: View {
                         }
                 }
                 if state.cleanupPhoto && overlay == nil && state.review == nil {
-                    Button {
-                        #if targetEnvironment(simulator)
-                        MijiaFixtureTrace.record("reminder-hit")
-                        #endif
-                        screen.control.dismissPhotoReminder()
-                    } label: {
-                        Text(MijiaCopy.cleanupPhoto).font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .modifier(WoodPlate(soft: .panel))
-                            .contentShape(Rectangle())
+                    Isolated(blocked: prompting || showCleanup) {
+                        Button {
+                            #if targetEnvironment(simulator)
+                            MijiaFixtureTrace.record("reminder-hit")
+                            #endif
+                            screen.control.dismissPhotoReminder()
+                        } label: {
+                            Text(MijiaCopy.cleanupPhoto).font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .modifier(WoodPlate(soft: .panel))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Wood.ink)
+                        .fixedSize()
+                        .ignoresSafeArea()
                     }
-                    .buttonStyle(.plain)
+                    .fixedSize()
                     .frame(maxWidth: .infinity)
                     .padding(.top, wide ? 14 : 62)
                     .zIndex(2)
-                    .allowsHitTesting(!prompting)
-                    .accessibilityHidden(prompting)
                     #if targetEnvironment(simulator)
                     .onAppear { MijiaFixtureTrace.record("reminder-appeared") }
                     .onDisappear { MijiaFixtureTrace.record("reminder-disappeared") }
                     #endif
                 }
             }
-            .overlayPreferenceValue(ReviewAnchor.self) { anchor in
+            .overlay {
                 if let request = state.review,
                    let device = state.inventory?.devices.first(where: { $0.id == request.identity.did }) {
-                    GeometryReader { geometry in
+                    GeometryReader { _ in
                         reviewBackdrop(canvas: canvas, wide: wide)
-                        if let anchor {
-                            reviewPanel(request, device: device, row: geometry[anchor], canvas: canvas, wide: wide)
+                        if let rowFrame, rowFrame.id == request.identity.did {
+                            reviewPanel(request, device: device, row: rowFrame.rect, canvas: canvas, wide: wide)
                         }
                         if state.saveFailure != nil {
-                            Text(MijiaCopy.saveFailed).font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 16).padding(.vertical, 10)
-                                .modifier(WoodPlate(soft: .panel))
-                                .frame(maxWidth: .infinity).padding(.top, wide ? 14 : 62)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(commands.prompt != nil)
+                            Isolated(blocked: prompting) {
+                                Text(MijiaCopy.saveFailed).font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 16).padding(.vertical, 10)
+                                    .modifier(WoodPlate(soft: .panel))
+                                    .foregroundStyle(Wood.ink)
+                                    .fixedSize()
+                                    .ignoresSafeArea()
+                            }
+                            .fixedSize()
+                            .frame(maxWidth: .infinity).padding(.top, wide ? 14 : 62)
+                            .allowsHitTesting(false)
                         }
                     }
                 }
@@ -258,7 +362,10 @@ struct MijiaView: View {
             if previous?.page != current?.page || previous?.identity != current?.identity {
                 blockUntil = .now + .milliseconds(400)
             }
-            if current == nil { focusedRow = previous?.identity.did }
+            if rowFrame?.id != current?.identity.did { rowFrame = nil }
+            if current == nil, let previous {
+                focusRequest = FocusRequest(target: .row(previous.identity.did))
+            }
             if let current, previous?.page != current.page {
                 more = false
                 advanced = false
@@ -367,6 +474,9 @@ struct MijiaView: View {
             case .ready:
                 Color.clear.frame(height: 46).accessibilityHidden(true)
                 Button(MijiaCopy.savePhoto) { show(.save) }.buttonStyle(WoodButton(primary: true, stretched: true))
+                    #if targetEnvironment(simulator)
+                    .modifier(FixtureValue(mode: "photo-denied", value: "login-\(MijiaFixtureTrace.loginReturns)"))
+                    #endif
             case .saved, .waiting:
                 Group {
                     if state.scan == .waiting {
@@ -462,7 +572,7 @@ struct MijiaView: View {
                 }
                 Button(action: { show(.menu) }) { Image(systemName: "ellipsis") }
                     .accessibilityLabel(MijiaCopy.more).buttonStyle(ToolbarButton())
-                    .accessibilityFocused($focusMenu)
+                    .modifier(FocusTarget(request: focusRequest, target: .menu))
             }.padding(.top, wide ? 9 : 0)
         }
         .padding(.leading, wide ? 5 : 14)
@@ -473,10 +583,14 @@ struct MijiaView: View {
 
     private func houseTitleTop(wide: Bool) -> CGFloat { wide ? 5 : 12 }
 
-    // Keep a single button in the same position while the dimmed page becomes inert.
+    @ViewBuilder private func switcher(wide: Bool) -> some View {
+        if state.page == .home, state.homes.count > 1, let selected = state.selected {
+            houseSwitcher(selected.name, wide: wide)
+        }
+    }
+
     private func houseSwitcher(_ name: String, wide: Bool) -> some View {
         let open = overlay == .houses
-        let interactive = (overlay == nil || open) && !showCleanup && state.review == nil && commands.prompt == nil
         return Button(action: { show(open ? nil : .houses) }) {
             HStack(spacing: 6) {
                 Text(name).font(.system(size: 21, weight: .bold)).lineLimit(1)
@@ -493,11 +607,8 @@ struct MijiaView: View {
         .frame(maxWidth: wide ? 100 + 5 : 238, alignment: .leading)
         .accessibilityLabel("\(name)，\(MijiaCopy.switchHouse)")
         .accessibilitySortPriority(1)
-        .allowsHitTesting(interactive)
-        .accessibilityHidden(!interactive)
         .padding(.leading, wide ? 0 : 9)
         .padding(.top, houseTitleTop(wide: wide))
-        .zIndex(open ? 1 : 0)
     }
 
     private var groups: [MijiaRoom] {
@@ -588,8 +699,19 @@ struct MijiaView: View {
                                     ForEach(devices) { device in
                                         deviceRow(device, home: state.inventory?.home.id ?? "")
                                             .id(ReviewRow(id: device.id))
-                                            .anchorPreference(key: ReviewAnchor.self, value: .bounds) {
-                                                state.review?.identity.did == device.id ? $0 : nil
+                                            .background {
+                                                if state.review?.identity.did == device.id {
+                                                    Color.clear.allowsHitTesting(false)
+                                                        .onGeometryChange(for: CGRect.self) {
+                                                            $0.frame(in: .named("mijia-page"))
+                                                        } action: { rect in
+                                                            guard state.review?.identity.did == device.id else { return }
+                                                            rowFrame = RowFrame(id: device.id, rect: rect)
+                                                        }
+                                                        .onDisappear {
+                                                            if rowFrame?.id == device.id { rowFrame = nil }
+                                                        }
+                                                }
                                             }
                                             .disabled(!state.canBrowseRows)
                                             .allowsHitTesting(state.canBrowseRows)
@@ -643,7 +765,7 @@ struct MijiaView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("mijia-device")
                 .accessibilityLabel(Text(label.full + ((badge ?? d?.rowDetail).map { "，" + $0 } ?? "")))
-                .accessibilityFocused($focusedRow, equals: device.id)
+                .modifier(FocusTarget(request: focusRequest, target: .row(device.id)))
                 if let d, let p = d.quick, d.visible(p), !d.unknown, !d.offline, !d.slow, !d.denied.contains(p.line),
                    d.value(p) != nil, sideWidth == 0 {
                     PropertySwitch(screen:screen, device:d, property:p, label:label.full, blockedUntil:blockUntil)
@@ -654,7 +776,7 @@ struct MijiaView: View {
             let readOnly = device.online == true && !MijiaCatalog.hasControls(device)
             let detail = readOnly ? device.powered.map { $0 ? "已开启" : "已关闭" } : nil
             Self.deviceRow(device, status: status, label: state.inventory?.displayName(device),detail:detail)
-                .accessibilityFocused($focusedRow, equals: device.id)
+                .modifier(FocusTarget(request: focusRequest, target: .row(device.id)))
         }
     }
 
@@ -751,13 +873,13 @@ struct MijiaView: View {
                     })
                 .accessibilityHidden(true)
                 .allowsHitTesting(commands.prompt == nil)
-            Button(action: dismissReview) {
-                Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+            if commands.prompt == nil {
+                Button(action: dismissReview) {
+                    Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
+                .accessibilityActivationPoint(UnitPoint(x: 0.5, y: activationY))
             }
-            .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
-            .accessibilityActivationPoint(UnitPoint(x: 0.5, y: activationY))
-            .allowsHitTesting(commands.prompt == nil)
-            .accessibilityHidden(commands.prompt != nil)
         }
         // The shifted list can request more width than the viewport.
         .frame(width: canvas.size.width, height: canvas.size.height)
@@ -775,12 +897,17 @@ struct MijiaView: View {
         let top = wide ? max(topEdge, min(row.midY - 42, bottomEdge - height))
                        : (up ? row.minY - 6 - height : row.maxY + 6)
         let d = commands.devices[device.id]
-        Self.deviceRow(d?.present(device) ?? device, status: device.confirmed ? d?.badge : MijiaCopy.unconfirmed,
-                       label: state.inventory?.displayName(device), detail:d?.rowDetail, dim:d?.heaterDimmed == true)
-            .frame(width: row.width, height: row.height)
-            .background(Wood.accent.opacity(0.1)).background(Wood.surface)
-            .position(x: row.midX, y: row.midY)
-            .allowsHitTesting(false).accessibilityHidden(true)
+        Isolated(blocked: true) {
+            Self.deviceRow(d?.present(device) ?? device, status: device.confirmed ? d?.badge : MijiaCopy.unconfirmed,
+                           label: state.inventory?.displayName(device), detail:d?.rowDetail, dim:d?.heaterDimmed == true)
+                .frame(width: row.width, height: row.height)
+                .background(Wood.accent.opacity(0.1)).background(Wood.surface)
+                .foregroundStyle(Wood.ink)
+                .ignoresSafeArea()
+        }
+        .frame(width: row.width, height: row.height, alignment: .topLeading)
+        .position(x: row.midX, y: row.midY)
+        .allowsHitTesting(false)
         HStack(alignment: .top, spacing: 0) {
             MijiaScroll(vertical: true, card: true) {
                 reviewContent(request, device: device, wide:wide)
@@ -810,7 +937,6 @@ struct MijiaView: View {
         .accessibilityAction(.escape) { dismissReview() }
         .onAppear { focusQuestion = true }
         .allowsHitTesting(commands.prompt == nil)
-        .accessibilityElement(children: commands.prompt == nil ? .contain : .ignore)
         .accessibilityHidden(commands.prompt != nil)
     }
 
@@ -838,6 +964,10 @@ struct MijiaView: View {
                             .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(TextButton()).accessibilityLabel(Text(label.full))
+                    #if targetEnvironment(simulator)
+                    .modifier(FixtureValue(mode: "card-168",
+                        value: "usb-\(MijiaFixtureTrace.usbAttempts)-\(MijiaFixtureTrace.usbOffWrites)"))
+                    #endif
                     .disabled(!screen.control.canRevise(request)).accessibilityFocused($focusQuestion)
                     Spacer(minLength: 0)
                     if let d = selectedControls, let p = d.header, d.visible(p) {
@@ -909,7 +1039,7 @@ struct MijiaView: View {
         guard .now >= blockUntil else { return }
         let leavingGuide = overlay == .guide && value == nil
         overlay = value
-        if leavingGuide { focusMenu = true }
+        if leavingGuide { focusRequest = FocusRequest(target: .menu) }
         if value == .guide || value == .houses || value == nil { blockUntil = .now + .milliseconds(400) }
     }
 
@@ -1129,11 +1259,9 @@ private struct ActivityRing: View {
 
 private struct ReviewRow: Hashable { let id: String }
 
-private struct ReviewAnchor: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        if let next = nextValue() { value = next }
-    }
+private struct RowFrame: Equatable {
+    let id: String
+    let rect: CGRect
 }
 
 private struct MijiaScroll<Content: View>: View {

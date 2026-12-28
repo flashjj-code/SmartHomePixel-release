@@ -10,6 +10,13 @@ final class MijiaSimulator: MijiaSyntheticTransport {
     }
     func submit(_ delivery: MijiaDelivery, session: MijiaSession) async throws -> JSON {
         guard enabled else { throw MijiaFailure.disconnected }
+        let checkingUSB = mode == "card-168"
+        if checkingUSB { MijiaFixtureTrace.usbAttempts += 1 }
+        defer {
+            if checkingUSB && (MijiaFixtureTrace.usbAttempts != 1 || MijiaFixtureTrace.usbOffWrites != 1) {
+                MijiaFixtureTrace.record("unexpected-handoff")
+            }
+        }
         // Exercise the device permission boundary; this class never posts to a network.
         if splitProfile != nil || mode == "diffuser-blocked" {
             // Neither negative scenario includes an intentional submission. Make
@@ -17,6 +24,15 @@ final class MijiaSimulator: MijiaSyntheticTransport {
             MijiaFixtureTrace.record("unexpected-handoff")
         }
         let body = try delivery.consume(session)
+        if checkingUSB {
+            // Check the consumed wire tuple independently of the UI. AC power is 2/1.
+            guard MijiaFixtureTrace.usbAttempts == 1, !delivery.isAction,
+                  let rows = body["params"] as? [JSON], rows.count == 1,
+                  let usb = rows.first, usb.count == 4, usb["did"] as? String == "card-168",
+                  number(usb["siid"]) == 3, number(usb["piid"]) == 1,
+                  let property = card?.0, property.line == 168, property.decode(usb["value"]) == 0
+            else { throw MijiaFailure.invalid }
+        }
         if delivery.isAction {
             guard var action = body["params"] as? JSON, action.count == 3 else { throw MijiaFailure.invalid }
             if mode == "card-1285" { MijiaFixtureTrace.record("play-dispatched") }
@@ -42,6 +58,7 @@ final class MijiaSimulator: MijiaSyntheticTransport {
             MijiaFixtureTrace.record("child-" + gateway.hub + "-" + gateway.kind)
         }
         written[try address(row)] = row.removeValue(forKey: "value")
+        if checkingUSB { MijiaFixtureTrace.usbOffWrites += 1 }
         row["code"] = 0
         return ["code":0, "result":[row]]
     }
@@ -236,6 +253,10 @@ final class MijiaSimulator: MijiaSyntheticTransport {
 
 // A test creates one application per case and reuses its environment on relaunch.
 enum MijiaFixtureTrace {
+    // One process per fixture launch. Only counters, never identifiers or payloads, cross to XCTest.
+    @MainActor static var usbAttempts = 0
+    @MainActor static var usbOffWrites = 0
+    @MainActor private(set) static var loginReturns = 0
     static let scope = UUID(uuidString: ProcessInfo.processInfo.environment["SMARTHOME_I1_CASE_SCOPE"] ?? "") ?? UUID()
 
     @MainActor static func record(_ event: String) {
@@ -243,6 +264,7 @@ enum MijiaFixtureTrace {
         guard env["SMARTHOME_I1_FIXTURE"] == "1", let name = env["SMARTHOME_I1_CASE_NAME"],
               name.hasPrefix("test"), name.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) })
         else { return }
+        if event.hasPrefix("page-login-") { loginReturns += 1 }
         let time = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
         let line = "I1_CONTROL \(name) \(time) \(event)"
         NSLog("%@", line)
