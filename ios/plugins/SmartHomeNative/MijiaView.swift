@@ -710,9 +710,6 @@ struct MijiaView: View {
                                                             guard state.review?.identity.did == device.id else { return }
                                                             rowFrame = RowFrame(id: device.id, rect: rect)
                                                         }
-                                                        .onDisappear {
-                                                            if rowFrame?.id == device.id { rowFrame = nil }
-                                                        }
                                                 }
                                             }
                                             .disabled(!state.canBrowseRows)
@@ -729,6 +726,14 @@ struct MijiaView: View {
                 }
                 .padding(.top, wide ? 14 : 10).padding(.bottom, 8)
                 .id("list-start")
+            }
+            .task {
+                // Rotation rebuilds the list at its start. Bring the open device back into view.
+                guard let id = state.review?.identity.did,
+                      let device = state.inventory?.devices.first(where: { $0.id == id }) else { return }
+                proxy.scrollTo(device.roomID ?? "")
+                await Task.yield()
+                proxy.scrollTo(ReviewRow(id: id))
             }
             .onChange(of: scrollRequest) { _ in if let room { proxy.scrollTo(room, anchor: .top) } }
             .onChange(of: state.review) { request in

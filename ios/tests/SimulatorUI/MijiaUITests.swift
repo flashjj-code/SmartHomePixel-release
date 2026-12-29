@@ -389,6 +389,40 @@ final class MijiaUITests: XCTestCase {
         try need { XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 6), .completed) }
     }
 
+    // `isHittable` can record a failure while the scroll is still settling, before AX has
+    // an activation point. Decide by settled geometry, then keep the hard hit check.
+    @MainActor private func scrollUntilShown(_ item: XCUIElement, in scroll: XCUIElement, app: XCUIApplication,
+                                             swipes: Int, bottom: CGFloat = 0) throws {
+        func shown() throws -> Bool {
+            try need { XCTAssertTrue(item.exists && scroll.exists) }
+            var frame = item.frame
+            var since = ProcessInfo.processInfo.systemUptime
+            let limit = since + 3
+            while ProcessInfo.processInfo.systemUptime < limit {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                let next = item.frame
+                let now = ProcessInfo.processInfo.systemUptime
+                if next != frame {
+                    frame = next
+                    since = now
+                } else if now - since >= 0.5 {
+                    let area = scroll.frame.insetBy(dx: -0.5, dy: -0.5)
+                    return !frame.isEmpty && area.contains(frame) && app.frame.contains(frame) &&
+                        scroll.frame.maxY - frame.maxY >= bottom
+                }
+            }
+            return false
+        }
+        var visible = try shown()
+        for _ in 0..<swipes where !visible {
+            try readyToAct(scroll, in: app)
+            try need { scroll.swipeUp() }
+            visible = try shown()
+        }
+        try need { XCTAssertTrue(visible, "Text is not fully inside the settled scroll area") }
+        try waitForHit(item)
+    }
+
     @MainActor private func reopenList(_ app: XCUIApplication, mode: String) throws {
         app.terminate()
         XCUIDevice.shared.orientation = .portrait
@@ -457,6 +491,7 @@ final class MijiaUITests: XCTestCase {
             XCTAssertTrue(app.buttons["示例书房"].isSelected)
             assertCardIsolation(app)
             saveScreenshot("i1-review-card-landscape")
+            XCTAssertEqual(question.frame.minY, 40, accuracy: 2)
             try touch("是这台", in: app)
             let controlIssues = issueNumber
             XCTAssertFalse(question.exists)
@@ -540,11 +575,7 @@ final class MijiaUITests: XCTestCase {
                     let end = app.staticTexts["网关和路由器本身只能看，要操作请用米家。"]
                     let scroll = app.scrollViews.containing(.staticText, identifier: "首次核对").firstMatch
                     try need { XCTAssertTrue(scroll.waitForExistence(timeout:5)) }
-                    for _ in 0..<5 where !end.isHittable {
-                        try readyToAct(scroll, in: app)
-                        try need { scroll.swipeUp() }
-                    }
-                    try waitForHit(end)
+                    try scrollUntilShown(end, in: scroll, app: app, swipes: 5, bottom: 9.5)
                     XCTAssertTrue(app.frame.contains(end.frame))
                     saveScreenshot("i1-card-guide-end-"+edge)
                     try touch("mijia-guide-close",in:app)
@@ -589,11 +620,7 @@ final class MijiaUITests: XCTestCase {
                     }
                     try need { XCTAssertTrue(last.waitForExistence(timeout:12)) }
                     let scroll = app.scrollViews.containing(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "mijia-device", "示例只读插座22")).firstMatch
-                    for _ in swipes..<10 where !last.isHittable {
-                        try readyToAct(scroll, in: app)
-                        try need { scroll.swipeUp() }
-                    }
-                    try waitForHit(last)
+                    try scrollUntilShown(last, in: scroll, app: app, swipes: 10 - swipes)
                     _ = settledLandscape()
                     let frame = last.frame
                     for backdrop in [false,true] {
@@ -617,11 +644,7 @@ final class MijiaUITests: XCTestCase {
                         try waitForHit(close)
                         let end = app.staticTexts["网关和路由器本身只能看，要操作请用米家。"]
                         let scroll = app.scrollViews.containing(.staticText, identifier: "首次核对").firstMatch
-                        for _ in 0..<6 where !end.isHittable {
-                            try readyToAct(scroll, in: app)
-                            try need { scroll.swipeUp() }
-                        }
-                        try waitForHit(end)
+                        try scrollUntilShown(end, in: scroll, app: app, swipes: 6, bottom: 9.5)
                         XCTAssertTrue(close.isHittable)
                         XCTAssertLessThan(close.frame.maxY,end.frame.minY)
                         if backdrop {
