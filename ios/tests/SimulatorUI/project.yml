@@ -31,6 +31,8 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.logouttests
       GENERATE_INFOPLIST_FILE: YES
       SWIFT_VERSION: "5.0"
+      SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/../../plugins/SmartHomeNative/MijiaInflate.h"
+      OTHER_LDFLAGS: "$(inherited) -lz"
   MijiaUITests:
     type: bundle.ui-testing
     platform: iOS
