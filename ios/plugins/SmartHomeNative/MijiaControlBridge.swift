@@ -49,6 +49,7 @@ public final class MijiaControlBridge: NSObject {
         if fixture {
             screen.compactFixture = fixtureMode == "guide-narrow" ||
                 (fixtureMode == "card-1285" && ProcessInfo.processInfo.environment["SMARTHOME_I1_COMPACT_CARD"] == "1")
+            screen.rotationFixture = fixtureMode == "review-rotation"
             screen.simulatedBadge = { home, device in
                 switch (home, device) {
                 case ("20", "1001"): return MijiaCopy.executing
@@ -98,7 +99,6 @@ public final class MijiaControlBridge: NSObject {
         observe(UIApplication.willResignActiveNotification) { $0.hideForBackground() }
         observe(UIApplication.didBecomeActiveNotification) { $0.becomeActive() }
         observe(UIApplication.protectedDataDidBecomeAvailableNotification) { $0.screen.control.restore() }
-        observe(UIScreen.capturedDidChangeNotification) { $0.updateCover() }
         monitor.pathUpdateHandler = { [weak self] newPath in
             Task { @MainActor in self?.pathChanged(newPath) }
         }
@@ -177,7 +177,7 @@ public final class MijiaControlBridge: NSObject {
 
     private func hideForBackground() {
         guard controller != nil else { return }
-        privacyCover.isHidden = false
+        Self.applyPrivacyCover(privacyCover, to: controller?.view, appIsActive: false)
         #if targetEnvironment(simulator)
         MijiaFixtureTrace.record("cover-background")
         #endif
@@ -203,13 +203,18 @@ public final class MijiaControlBridge: NSObject {
     }
 
     private func updateCover() {
-        let hidden = UIApplication.shared.applicationState == .active && !UIScreen.main.isCaptured
-        privacyCover.isHidden = hidden
-        controller?.view.accessibilityElementsHidden = !hidden
+        let active = UIApplication.shared.applicationState == .active
+        Self.applyPrivacyCover(privacyCover, to: controller?.view, appIsActive: active)
         #if targetEnvironment(simulator)
-        MijiaFixtureTrace.record(hidden ? "cover-hidden" : "cover-visible")
+        MijiaFixtureTrace.record(active ? "cover-hidden" : "cover-visible")
         #endif
-        logEntry("privacy active=\(UIApplication.shared.applicationState == .active) scene=\(String(describing: controller?.view.window?.windowScene?.activationState.rawValue)) captured=\(UIScreen.main.isCaptured) coverHidden=\(hidden) page=\(screen.state.page)")
+        logEntry("privacy active=\(active) scene=\(String(describing: controller?.view.window?.windowScene?.activationState.rawValue)) coverHidden=\(privacyCover.isHidden) page=\(screen.state.page)")
+    }
+
+    // Cover the control page before the app switcher takes its background snapshot.
+    static func applyPrivacyCover(_ cover: UIView, to page: UIView?, appIsActive: Bool) {
+        cover.isHidden = appIsActive
+        page?.accessibilityElementsHidden = !appIsActive
     }
 
     private func logEntry(_ message: String) {

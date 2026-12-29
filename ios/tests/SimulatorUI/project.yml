@@ -9,6 +9,7 @@ targets:
     sources:
       - MijiaLogoutTests.swift
       - MijiaDeviceRowTests.swift
+      - MijiaPrivacyCoverTests.swift
       - ../MijiaChecks.swift
       - ../../plugins/SmartHomeNative/MijiaWire.swift
       - ../../plugins/SmartHomeNative/MijiaVault.swift
@@ -23,6 +24,9 @@ targets:
       - ../../plugins/SmartHomeNative/MijiaCopy.swift
       - ../../plugins/SmartHomeNative/MijiaSimulator.swift
       - ../../plugins/SmartHomeNative/MijiaView.swift
+      - ../../plugins/SmartHomeNative/MijiaControlBridge.swift
+      - ../../plugins/SmartHomeNative/MijiaCloud.swift
+      - ../../plugins/SmartHomeNative/MijiaStorage.swift
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.logouttests
       GENERATE_INFOPLIST_FILE: YES

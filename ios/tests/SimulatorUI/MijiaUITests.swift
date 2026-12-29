@@ -443,6 +443,92 @@ final class MijiaUITests: XCTestCase {
         }
     }
 
+    @MainActor private func assertRotationLayout(_ app: XCUIApplication, question: XCUIElement) throws {
+        try need { XCTAssertTrue(question.waitForExistence(timeout: 6)) }
+        try waitForHit(closeButtons(app).firstMatch)
+        let close = closeButtons(app).firstMatch
+        let deadline = ProcessInfo.processInfo.systemUptime + 6
+        var value = ""
+        var stableSince = ProcessInfo.processInfo.systemUptime
+        repeat {
+            let next = close.value as? String ?? ""
+            let now = ProcessInfo.processInfo.systemUptime
+            if next != value {
+                value = next
+                stableSince = now
+            } else if !value.isEmpty && now - stableSince >= 0.5 {
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        try need {
+            XCTAssertTrue(!value.isEmpty && ProcessInfo.processInfo.systemUptime - stableSince >= 0.5,
+                          "Rotation geometry did not settle")
+        }
+        let fields = value.split(separator: ",", omittingEmptySubsequences: false)
+        let points = fields.compactMap { Double($0) }.filter(\.isFinite).map { CGFloat($0) }
+        try need { XCTAssertEqual(fields.count, 20, value) }
+        try need { XCTAssertEqual(points.count, fields.count, value) }
+        func frame(_ index: Int) -> CGRect {
+            CGRect(x: points[index], y: points[index + 1], width: points[index + 2], height: points[index + 3])
+        }
+        let canvas = frame(0), viewport = frame(4), row = frame(8), highlight = frame(12), card = frame(16)
+        XCTAssertEqual(canvas.width > canvas.height, app.frame.width > app.frame.height)
+        XCTAssertLessThanOrEqual(canvas.width, app.frame.width + 0.5)
+        XCTAssertLessThanOrEqual(canvas.height, app.frame.height + 0.5)
+        XCTAssertFalse(highlight.isEmpty)
+        XCTAssertFalse(card.isEmpty)
+        XCTAssertTrue(canvas.contains(highlight), "Highlight \(highlight) is outside \(canvas)")
+        XCTAssertTrue(canvas.contains(card), "Card \(card) is outside \(canvas)")
+        XCTAssertTrue(app.frame.contains(question.frame))
+        XCTAssertTrue(app.buttons["示例书房"].isSelected)
+        XCTAssertTrue(viewport.contains(row), "Target row \(row) is outside \(viewport)")
+        XCTAssertEqual(highlight.minX, row.minX, accuracy: 0.5)
+        XCTAssertEqual(highlight.minY, row.minY, accuracy: 0.5)
+        XCTAssertEqual(highlight.maxX, row.maxX, accuracy: 0.5)
+        XCTAssertEqual(highlight.maxY, row.maxY, accuracy: 0.5)
+        assertCardIsolation(app)
+    }
+
+    @MainActor func testOffscreenDeviceCardSurvivesRoundTripRotation() {
+        scene {
+            let app = try launch(mode: "review-rotation")
+            try signIn(app)
+            try need { XCTAssertGreaterThan(app.frame.height, app.frame.width) }
+            let scroll = app.scrollViews.matching(identifier: "mijia-rotation-list").firstMatch
+            let first = device("示例首行灯", in: app)
+            let row = device("示例远端灯", in: app)
+            try need { XCTAssertTrue(scroll.waitForExistence(timeout: 12)) }
+            try waitForHit(first)
+            try need {
+                XCTAssertTrue(scroll.frame.contains(first.frame))
+                XCTAssertTrue(!row.exists || !scroll.frame.intersects(row.frame), "Target starts in the first screen")
+            }
+            // The initial assertion requires at least one real swipe to reach this row.
+            for _ in 0..<18 {
+                try readyToAct(scroll, in: app)
+                try need { scroll.swipeUp() }
+                if row.exists && scroll.frame.contains(row.frame) { break }
+            }
+            try scrollUntilShown(row, in: scroll, app: app, swipes: 0)
+            try readyToAct(row, in: app)
+            try need { row.tap() }
+            let question = app.staticTexts["是「示例远端灯」吗？"]
+            try need { XCTAssertTrue(question.waitForExistence(timeout: 6)) }
+
+            try turnLandscape(app)
+            try assertRotationLayout(app, question: question)
+            XCUIDevice.shared.orientation = .portrait
+            let deadline = Date().addingTimeInterval(6)
+            while app.frame.height <= app.frame.width && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            try need { XCTAssertGreaterThan(app.frame.height, app.frame.width) }
+            try foreground(app)
+            try assertRotationLayout(app, question: question)
+        }
+    }
+
     @MainActor func testDeviceConfirmation() {
         scene {
             let app = try launch(mode: "review-device")

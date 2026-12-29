@@ -15,6 +15,7 @@ final class MijiaScreen: ObservableObject {
     var settings: () -> Void = {}
     #if targetEnvironment(simulator)
     var compactFixture = false
+    var rotationFixture = false
     var simulatedBadge: (String, String) -> String? = { _, _ in nil }
     #endif
 
@@ -154,6 +155,38 @@ private struct FixtureValue: ViewModifier {
         }
     }
 }
+
+private enum RotationPart: CaseIterable {
+    case viewport, row, highlight, card
+}
+
+private struct RotationSample: Equatable, Sendable {
+    let wide: Bool
+    let frame: CGRect
+}
+
+private struct RotationGeometry: ViewModifier {
+    let part: RotationPart
+    let wide: Bool
+    let enabled: Bool
+    let report: (RotationPart, RotationSample) -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            let space = part == .row || part == .viewport ? "mijia-page" : "mijia-rotation-canvas"
+            let measured = content.onGeometryChange(for: RotationSample.self) {
+                RotationSample(wide: wide, frame: $0.frame(in: .named(space)))
+            } action: { report(part, $0) }
+            if part == .viewport {
+                measured.accessibilityIdentifier("mijia-rotation-list")
+            } else {
+                measured
+            }
+        } else {
+            content
+        }
+    }
+}
 #endif
 
 private struct FocusRequest: Equatable {
@@ -192,6 +225,24 @@ struct MijiaView: View {
     @State private var movedOff = false
     @State private var focusRequest: FocusRequest?
     @State private var rowFrame: RowFrame?
+    #if targetEnvironment(simulator)
+    @State private var rotationFrames: [RotationPart: RotationSample] = [:]
+
+    private func rotationGeometry(_ part: RotationPart, wide: Bool, enabled: Bool = true) -> RotationGeometry {
+        RotationGeometry(part: part, wide: wide, enabled: screen.rotationFixture && enabled) { part, sample in
+            if rotationFrames[part] != sample { rotationFrames[part] = sample }
+        }
+    }
+
+    private func rotationValue(canvas: CGSize, wide: Bool) -> String {
+        // Both coordinate spaces start at the canvas origin, in separate hosting controllers.
+        let frames = RotationPart.allCases.compactMap { rotationFrames[$0] }.filter { $0.wide == wide }
+        guard frames.count == RotationPart.allCases.count else { return "" }
+        return ([CGRect(origin: .zero, size: canvas)] + frames.map(\.frame)).flatMap {
+            [$0.minX, $0.minY, $0.width, $0.height].map { String(Double($0)) }
+        }.joined(separator: ",")
+    }
+    #endif
     @AccessibilityFocusState private var focusQuestion: Bool
     @AccessibilityFocusState private var focusGuide: Bool
     @State private var guideHeight: CGFloat = 0
@@ -318,6 +369,9 @@ struct MijiaView: View {
                                 .allowsHitTesting(false)
                         }
                     }
+                    #if targetEnvironment(simulator)
+                    .coordinateSpace(name: "mijia-rotation-canvas")
+                    #endif
                 }
             }
             .overlay {
@@ -712,6 +766,9 @@ struct MijiaView: View {
                                                         }
                                                 }
                                             }
+                                            #if targetEnvironment(simulator)
+                                            .modifier(rotationGeometry(.row, wide: wide, enabled: device.id == "rotation-24"))
+                                            #endif
                                             .disabled(!state.canBrowseRows)
                                             .allowsHitTesting(state.canBrowseRows)
                                             .overlay(alignment: .top) {
@@ -727,6 +784,9 @@ struct MijiaView: View {
                 .padding(.top, wide ? 14 : 10).padding(.bottom, 8)
                 .id("list-start")
             }
+            #if targetEnvironment(simulator)
+            .modifier(rotationGeometry(.viewport, wide: wide))
+            #endif
             .task {
                 // Rotation rebuilds the list at its start. Bring the open device back into view.
                 guard let id = state.review?.identity.did,
@@ -886,6 +946,9 @@ struct MijiaView: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel(MijiaCopy.close).keyboardShortcut(.cancelAction)
                 .accessibilityActivationPoint(UnitPoint(x: 0.5, y: activationY))
+                #if targetEnvironment(simulator)
+                .modifier(FixtureValue(mode: "review-rotation", value: rotationValue(canvas: canvas.size, wide: wide)))
+                #endif
             }
         }
         // The shifted list can request more width than the viewport.
@@ -912,6 +975,9 @@ struct MijiaView: View {
             // Hide the copy before replacing its accessibility representation.
             .accessibilityHidden(true)
             .accessibilityRepresentation { EmptyView() }
+            #if targetEnvironment(simulator)
+            .modifier(rotationGeometry(.highlight, wide: wide))
+            #endif
             .position(x: row.midX, y: row.midY)
             .allowsHitTesting(false)
         HStack(alignment: .top, spacing: 0) {
@@ -939,6 +1005,9 @@ struct MijiaView: View {
                         : (up ? height - 1 : -8))
                 .accessibilityHidden(true).allowsHitTesting(false)
         }
+        #if targetEnvironment(simulator)
+        .modifier(rotationGeometry(.card, wide: wide))
+        #endif
         .offset(x: wide ? 0 : 8, y: top)
         .accessibilityAction(.escape) { dismissReview() }
         .onAppear { focusQuestion = true }

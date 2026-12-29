@@ -140,6 +140,11 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                                      ["id": "402", "name": "示例书房"]]
                 return ["homelist": [["id": "40", "uid": "100", "name": "示例屋", "roomlist": rooms]]]
             }
+            if mode == "review-rotation" {
+                let rooms: [JSON] = [["id":"401","name":"示例客厅"], ["id":"402","name":"示例卧室"],
+                                     ["id":"403","name":"示例书房"]]
+                return ["homelist": [["id":"40","uid":"100","name":"示例屋","roomlist":rooms]]]
+            }
             if mode == "review-expired" { throw MijiaFailure.auth }
             if deliveredInventory {
                 if mode == "review-expired-list" { throw MijiaFailure.auth }
@@ -178,6 +183,16 @@ final class MijiaSimulator: MijiaSyntheticTransport {
                 throw MijiaFailure.disconnected
             }
             deliveredInventory = true
+            if mode == "review-rotation" {
+                let devices: [JSON] = (1...24).map { index in
+                    let name = [1: "示例首行灯", 24: "示例远端灯"][index] ?? "示例灯\(index)"
+                    return ["did": "rotation-\(index)", "home_id": "40", "room_id": String(401 + (index - 1) / 8),
+                     "name": name,
+                     "model": "cuco.light.sl4", "spec_type": "urn:miot-spec-v2:device:light:0000A001:cuco-sl4:1",
+                     "isOnline": true]
+                }
+                return ["device_info":devices]
+            }
             if mode == "guide-narrow" {
                 let plug = MijiaCatalog.properties.first { $0.line == 179 }!
                 let examples: [JSON] = (1...22).map { n in
