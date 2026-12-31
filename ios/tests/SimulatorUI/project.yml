@@ -1,0 +1,61 @@
+name: SmartHomePixelI1Tests
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MijiaLogoutTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - MijiaLogoutTests.swift
+      - MijiaDeviceRowTests.swift
+      - MijiaPrivacyCoverTests.swift
+      - ../MijiaChecks.swift
+      - ../../plugins/SmartHomeNative/MijiaWire.swift
+      - ../../plugins/SmartHomeNative/MijiaVault.swift
+      - ../../plugins/SmartHomeNative/MijiaInventory.swift
+      - ../../plugins/SmartHomeNative/MijiaConfirmation.swift
+      - ../../plugins/SmartHomeNative/MijiaProperty.swift
+      - ../../plugins/SmartHomeNative/MijiaCatalogData.swift
+      - ../../plugins/SmartHomeNative/MijiaOperation.swift
+      - ../../plugins/SmartHomeNative/MijiaOperationData.swift
+      - ../../plugins/SmartHomeNative/MijiaCommands.swift
+      - ../../plugins/SmartHomeNative/MijiaControl.swift
+      - ../../plugins/SmartHomeNative/MijiaCopy.swift
+      - ../../plugins/SmartHomeNative/MijiaSimulator.swift
+      - ../../plugins/SmartHomeNative/MijiaView.swift
+      - ../../plugins/SmartHomeNative/MijiaControlBridge.swift
+      - ../../plugins/SmartHomeNative/MijiaCloud.swift
+      - ../../plugins/SmartHomeNative/MijiaStorage.swift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.logouttests
+      GENERATE_INFOPLIST_FILE: YES
+      SWIFT_VERSION: "5.0"
+      SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/../../plugins/SmartHomeNative/MijiaInflate.h"
+      OTHER_LDFLAGS: "$(inherited) -lz"
+  MijiaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - MijiaUITests.swift
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.smarthomepixel.i1batch1.uitests
+      GENERATE_INFOPLIST_FILE: YES
+      SWIFT_VERSION: "5.0"
+schemes:
+  MijiaLogoutTests:
+    build:
+      targets:
+        MijiaLogoutTests: [test]
+    test:
+      targets:
+        - MijiaLogoutTests
+  MijiaUITests:
+    build:
+      targets:
+        MijiaUITests: [test]
+        MijiaLogoutTests: [test]
+    test:
+      targets:
+        - MijiaUITests
+        - MijiaLogoutTests
