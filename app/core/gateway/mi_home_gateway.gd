@@ -9,7 +9,8 @@ const ERROR_POLICIES := {
  -704040999: "unsupported",
  -704083036: "keep_last_isolate",
  -704090001: "offline",
- -704010000: "renew_auth",
+ -704042011: "offline",
+ -704010000: "device_denied",
  -704220008: "write_error",
  -704220043: "write_error"
 }
@@ -55,23 +56,25 @@ func store_credentials(value: Dictionary) -> void:
  if credential_store: credential_store.save(credentials)
 func login_session(qr_token: String) -> Dictionary:
  var r=cloud.request("/oauth/login",{"qr_token":qr_token})
- log_safe("login", {"qr_token": qr_token, "response": r})
+ log_safe("login")
  if int(r.get("code",-1))==0: store_credentials(r.get("result",{}))
  return r
 func renew_service_token() -> Dictionary:
  var source=credential_store.load() if credential_store else credentials
  var r=cloud.request("/home/renew_service_token",{"passToken":source.get("passToken","")})
- log_safe("renew", {"passToken": source.get("passToken",""), "response": r})
+ log_safe("renew")
  if int(r.get("code",-1))==0: store_credentials(source.merged(r.get("result",{}),true))
  return r
-func log_safe(message: String, fields: Dictionary = {}) -> void:
- var clean=_redact(fields)
- if logger.is_valid(): logger.call(message,clean)
+func log_safe(message: String, _fields: Dictionary = {}) -> void:
+ if not logger.is_valid(): return
+ if message not in ["login","renew","inventory","write_confirmed","write_accepted","write_failed","write_unknown"]:
+  message="gateway"
+ logger.call(message,{})
 func _redact(value: Variant) -> Variant:
  if value is Dictionary:
   var out={}
   for key in value:
-   if String(key).to_lower().contains("token") or String(key).to_lower() in ["passToken".to_lower(),"servicetoken","ssecurity"]: out[key]="[REDACTED]"
+   if String(key).to_lower().contains("token") or String(key).to_lower() in ["ssecurity","localip","did","ssid","bssid","mac","mijia_did","parent_did"]: out[key]="[REDACTED]"
    else: out[key]=_redact(value[key])
   return out
  if value is Array:
@@ -79,7 +82,7 @@ func _redact(value: Variant) -> Variant:
   for item in value: out.append(_redact(item))
   return out
  if value is String:
-  return "[REDACTED]" if value.to_lower().contains("token") else value
+  return "[REDACTED]" if RegEx.create_from_string("(?i)token|[0-9a-f]{32}|localip|did|ssid|mac").search(value) else value
  return value
 func list_devices(home_id: String) -> Dictionary: return cloud.request("/home/device_list",{"home_id":home_id})
 func reconcile_inventory(home_id: String, homes: Array, rooms: Array, devices: Array, placement: RefCounted, undo: RefCounted) -> Dictionary:
@@ -95,7 +98,7 @@ func normalize_devices(raw: Array, rooms: Array = []) -> Array:
 func start_polling() -> void: polling=true
 func stop_polling() -> void: polling=false
 func poll_properties(props: Array, visible: Array = [], batch_size: int = 24) -> Dictionary:
- var size=clampi(batch_size,20,30); var result=[]; var errors=[]
+ var size=clampi(batch_size,1,30); var result=[]; var errors=[]
  if not polling and props.size()>0: return {"values":[],"errors":[],"batches":0,"stopped":true}
  var ordered := visible.duplicate()
  for p in props:
@@ -116,32 +119,76 @@ func poll_properties(props: Array, visible: Array = [], batch_size: int = 24) ->
     "keep_last_isolate":
      if last_values.has(key): result.append(last_values[key])
      else: errors.append(row)
-    "drop_property", "invalidate_spec", "unsupported", "offline", "renew_auth", "write_error": errors.append(row)
+    "drop_property", "invalidate_spec", "unsupported", "offline", "device_denied", "write_error": errors.append(row)
     _: result.append(row)
  return {"values":result,"errors":errors,"batches":ceili(float(props.size())/size),"backoff_sec":backoff_sec}
 func _property_key(p: Dictionary) -> String:
  return "%s/%s/%s" % [p.get("did",""), p.get("siid",""), p.get("piid","")]
+static func matching(response, prop):
+ var rows=response.get("result")
+ if not rows is Array or not prop is Dictionary or not prop.get("did") is String: return {}
+ var siid=response_code(prop.get("siid"))
+ var piid=response_code(prop.get("piid"))
+ if siid==null or piid==null: return {}
+ var found={}
+ for row in rows:
+  if not row is Dictionary or not row.get("did") is String: continue
+  if row.did==prop.did and response_code(row.get("siid"))==siid and response_code(row.get("piid"))==piid:
+   if found: return {}
+   found=row
+ return found
+
+static func response_code(value):
+ # Godot JSON numbers are floats. Never truncate fractional or coerce string codes.
+ if value is float and is_finite(value) and abs(value)<=2147483648 and value==floor(value): return int(value)
+ return value if value is int else null
+
+static func usable_source(data):
+ if not data.has("datasource"): return true
+ return response_code(data.datasource) in [0,1,2]
+
+static func write_state(response, prop):
+ var top=response_code(response.get("code"))
+ var row=matching(response,prop)
+ var item=response_code(row.get("code"))
+ if row.has("code") and item==null: return "unknown"
+ if response.get("blocked",false): return "failed"
+ if -704083036 in [top,item]: return "unknown"
+ if item!=null and item not in [0,1] and item not in ERROR_POLICIES.keys(): return "unknown"
+ if top in [0,1]:
+  if item in [0,1]: return "accepted" if 1 in [top,item] else "confirmed"
+  if item in ERROR_POLICIES.keys(): return "failed"
+ elif (top in ERROR_POLICIES.keys() or top in [401,403,429,3]) and item not in [0,1]:
+  return "failed"
+ return "unknown"
+
 func write_once(path: String, payload: Dictionary, category: String = "other") -> Dictionary:
- var response=cloud.request(path,payload); var code=int(response.get("code",-1)); var window=1.2 if category in ["light","switch"] else (6.0 if category in ["curtain","vacuum"] else 2.5)
- var state="confirmed" if code==0 else ("accepted" if code==1 else "failed")
- log_safe("write", {"path":path, "payload":payload, "message":response.get("message","")})
- var message: String = str(response.get("message",""))
- if code == -704220008: message = "参数超出设备支持范围"
- elif code == -704220043: message = "当前模式下无法执行该调节"
- elif code == 1: message = "已发送，等待设备响应"
- return {"code":code,"state":state,"accepted":code==1,"success":code==0,"verify_window_sec":window,"request_count":cloud.request_count(path),"retry":false,"message":message}
-func verify_readback(path: String, payload: Dictionary) -> Dictionary:
- var params := {"did": payload.get("did", ""), "siid": payload.get("siid", 0), "piid": payload.get("piid", 0)}
- var response: Dictionary = cloud.request("/miotspec/prop/get", {"params": [params]})
- var code := int(response.get("code", -1))
- if code != 0: return {"code":code,"state":"unconfirmed","message":"设备没确认，请查看实际状态" if code == 1 else response.get("message","")}
- var rows: Array = response.get("result", [])
- var actual = rows[0].get("value") if not rows.is_empty() else null
- if not rows.is_empty() and int(rows[0].get("code",0))!=0: actual=null
- var target = payload.get("value")
- var comparable = typeof(actual)==typeof(target) or ((actual is int or actual is float) and (target is int or target is float))
- var confirmed: bool = comparable and actual == target
- return {"code":code,"actual":actual if comparable else null,"state":"confirmed" if confirmed else "unconfirmed","message":"" if confirmed else "设备没确认，请查看实际状态"}
+ var rows=payload.get("params",[])
+ var prop=rows[0] if rows is Array and rows.size()==1 and rows[0] is Dictionary else {}
+ var response=await cloud.request(path,payload)
+ var state=write_state(response,prop)
+ var window=1.2 if category in ["light","lamp","switch","socket","plug","outlet"] else (8.0 if category in ["curtain","vacuum","robot_vacuum"] else 2.5)
+ log_safe("write_"+state)
+ var code=matching(response,prop).get("code",response.get("code",-1))
+ return {"code":code,"state":state,"accepted":state=="accepted","success":state=="confirmed","verify_window_sec":window,"request_count":cloud.request_count(path),"retry":false}
+
+func read_batch(params: Array, direct=false, cache=false):
+ var payload={"params":params}
+ if direct: payload.datasource=2
+ elif cache: payload.datasource=3
+ return await cloud.request("/miotspec/prop/get",payload)
+
+func verify_readback(_path: String, payload: Dictionary, direct=true) -> Dictionary:
+ var params=payload.duplicate()
+ params.erase("value")
+ var response=await read_batch([params],direct)
+ var row=matching(response,params)
+ var usable=usable_source(response) and usable_source(row)
+ var actual=row.get("value") if usable and response_code(response.get("code"))==0 and response_code(row.get("code"))==0 else null
+ var target=payload.value
+ var comparable=typeof(actual)==typeof(target) or ((actual is int or actual is float) and (target is int or target is float))
+ var confirmed=comparable and actual==target
+ return {"actual":actual if comparable else null,"state":"confirmed" if confirmed else "unconfirmed","message":"" if confirmed else "设备没确认，请查看实际状态"}
 
 # Live inventory uses an asynchronous, read-only channel. No command retries.
 func connect_inventory(source: Dictionary, show_qr := Callable()) -> Dictionary:

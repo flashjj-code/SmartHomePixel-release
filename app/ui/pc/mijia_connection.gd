@@ -8,6 +8,31 @@ var current
 var import_path = ""
 var last_mode = ""
 var counts = []
+var inventory = {}
+var writes_enabled = true
+
+func select_home(id):
+	pc.gateway.cloud.select_home(inventory.get(id,[]))
+	pc.gateway.cloud.writes_enabled = writes_enabled
+
+func disconnect_account():
+	pc.reset_requests()
+	pc.gateway.cloud.cancel()
+	pc.gateway.credentials.clear()
+	pc.gateway = MiHomeGateway.new(Transport.new(pc))
+	current = null
+	inventory.clear()
+	pc.runtime.clear()
+	pc.states = {}
+	pc.runtime[pc.ws.home.home_id] = pc.states
+	pc.refresh()
+
+func logout():
+	if running: return
+	disconnect_account()
+	var result = platform({"cmd":"mi_logout"})
+	pc.ui.notice("已退出米家" if result.get("ok",false) else "本机会话未完全删除，请检查 Windows 凭据管理器")
+
 
 func _init(owner):
 	pc = owner
@@ -50,6 +75,9 @@ func show_code(url):
 
 func connect_account(mode):
 	if running or pc.ws.busy or pc.ws.failed: return
+	pc.reset_requests()
+	pc.gateway.cloud.cancel()
+	for state in pc.states.values(): state.disconnected = true
 	running = true
 	last_mode = mode
 	current = Transport.new(pc)
@@ -68,8 +96,12 @@ func connect_account(mode):
 			pc.gateway.credentials = current.auth.duplicate()
 			pc.ui.dialog("会话已续期","请重新同步",["同步设备","取消"])
 			return
+		current.auth.clear()
 		pc.ui.dialog("连接失败",current.failure if current.failure else "会话不可用或已过期",["重试连接","扫码登录","导入本机会话","取消"])
 		return
+	pc.runtime.clear()
+	pc.states = {}
+	inventory.clear()
 	pc.gateway = client
 	var saved = pc.data_root!="user://pc" or platform({"cmd":"mi_save","session":client.credentials}).get("ok",false)
 	if not apply(catalog):
@@ -97,5 +129,6 @@ func apply(catalog):
 	pc.ws.store.release_editor_lock(previous)
 	pc.shared.homes = registered
 	pc.homes = names
+	for id in catalog: inventory[id] = catalog[id].devices
 	pc.open_home(previous if names.has(previous) else names.keys()[0])
 	return true

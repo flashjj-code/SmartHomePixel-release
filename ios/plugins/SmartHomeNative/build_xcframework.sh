@@ -15,6 +15,11 @@ export_dir="$repo/app/ios/plugins/SmartHomeNative"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 swift_sources=("$here/KeychainBridge.swift" "$here/BonjourBridge.swift" "$here/FrameRecorder.swift" "$here/RoomPlanBridge.swift" "$here/RoomScanOverlay.swift" "$here/QRScannerBridge.swift")
+swift_sources+=(
+    "$here/MijiaWire.swift" "$here/MijiaCloud.swift" "$here/MijiaInventory.swift"
+    "$here/MijiaVault.swift" "$here/MijiaStorage.swift" "$here/MijiaConfirmation.swift" "$here/MijiaProperty.swift" "$here/MijiaCatalogData.swift" "$here/MijiaOperation.swift" "$here/MijiaOperationData.swift" "$here/MijiaCommands.swift" "$here/MijiaControl.swift"
+    "$here/MijiaSimulator.swift" "$here/MijiaCopy.swift" "$here/MijiaView.swift" "$here/MijiaControlBridge.swift"
+)
 
 build_slice() {
     local sdk="$1" target="$2"
@@ -22,7 +27,7 @@ build_slice() {
     sdk_path="$(xcrun --sdk "$sdk" --show-sdk-path)"
     mkdir -p "$build/$sdk"
     xcrun --sdk "$sdk" swiftc -sdk "$sdk_path" -target "$target" -swift-version 5 -O \
-        -module-name SmartHomeNative -emit-library -static -emit-objc-header \
+        -module-name SmartHomeNative -emit-library -static -emit-objc-header -import-objc-header "$here/MijiaInflate.h" \
         -emit-objc-header-path "$build/$sdk/SmartHomeNative-Swift.h" \
         -o "$build/$sdk/libSmartHomeSwift.a" "${swift_sources[@]}"
     xcrun --sdk "$sdk" clang++ -target "$target" -isysroot "$sdk_path" -std=gnu++17 \

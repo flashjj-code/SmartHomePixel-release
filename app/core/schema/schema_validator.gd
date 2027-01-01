@@ -21,7 +21,7 @@ static func validate_home(home: Dictionary) -> Dictionary:
 		errors.append("floors must be an array")
 	if not home.get("furniture", []) is Array or not home.get("light_fixtures", []) is Array or not home.get("devices", []) is Array:
 		errors.append("entity collections must be arrays")
-	_collect_pixel_fields(home, "", errors)
+	_collect_forbidden_fields(home, "", errors)
 	_validate_entities(home, errors)
 	return {"ok": errors.is_empty(), "errors": errors}
 
@@ -30,6 +30,7 @@ static func validate_snapshot(files: Dictionary, home_id: String) -> Dictionary:
 	for filename in MapPackageSchemaScript.SNAPSHOT_FILES:
 		if not files.has(filename) or not files[filename] is Dictionary:
 			errors.append("missing " + filename)
+	_collect_forbidden_fields(files, "", errors)
 	var home: Dictionary = MapPackageSchemaScript.from_snapshot(files)
 	var result := validate_home(home)
 	for error in result.errors:
@@ -38,16 +39,20 @@ static func validate_snapshot(files: Dictionary, home_id: String) -> Dictionary:
 		errors.append("home_id mismatch")
 	return {"ok": errors.is_empty(), "errors": errors}
 
-static func _collect_pixel_fields(value: Variant, path: String, errors: Array[String]) -> void:
+static func _collect_forbidden_fields(value: Variant, path: String, errors: Array[String]) -> void:
 	if value is Dictionary:
 		for key in value:
+			var field = String(key).to_lower()
+			if field in ["token","ssecurity","servicetoken","passtoken","localip"] or (field=="last_localip_readonly" and value[key]!=""):
+				errors.append("private device field is forbidden")
+				continue
 			var child_path := path + "." + String(key)
 			if String(key).to_lower().contains("pixel") or String(key).to_lower().ends_with("_px"):
 				errors.append("pixel-derived field is forbidden: " + child_path)
-			_collect_pixel_fields(value[key], child_path, errors)
+			_collect_forbidden_fields(value[key], child_path, errors)
 	elif value is Array:
 		for index in value.size():
-			_collect_pixel_fields(value[index], path + "[" + str(index) + "]", errors)
+			_collect_forbidden_fields(value[index], path + "[" + str(index) + "]", errors)
 
 static func _validate_entities(home: Dictionary, errors: Array[String]) -> void:
 	var fixture_ids := {}

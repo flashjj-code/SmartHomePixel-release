@@ -14,6 +14,7 @@ METHODS = {
     "KeychainBridge": ("set_secret", "get_secret", "delete_secret"),
     "BonjourBridge": ("start_browse", "stop_browse", "resolve_peer"),
     "QRScannerBridge": ("start_scan", "stop_scan", "scan_image"),
+    "MijiaControlBridge": ("show_control", "hide_control", "take_capture_request", "take_diagnostics_request"),
 }
 
 
@@ -44,6 +45,16 @@ def verify():
     assert "nscamerausagedescription" in plist_keys or camera_in_preset, "NSCameraUsageDescription"
     for permission in ("NSLocalNetworkUsageDescription", "NSBonjourServices"):
         assert permission.lower() in plist_keys, permission
+    assert "nsphotolibraryaddusagedescription" in plist_keys
+    build = (PLUGIN / "build_xcframework.sh").read_text(encoding="utf-8")
+    for swift_source in PLUGIN.glob("Mijia*.swift"):
+        assert swift_source.name in build, swift_source.name
+    mijia_storage = (PLUGIN / "MijiaStorage.swift").read_text(encoding="utf-8")
+    assert '"smarthomepixel.mijia"' in mijia_storage
+    assert '"smarthomepixel.mijia.logout"' in mijia_storage
+    assert "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in mijia_storage
+    assert "kSecAttrAccessibleWhenUnlockedThisDeviceOnly" in mijia_storage
+    assert "kSecAttrSynchronizable as String: false" in mijia_storage
     keychain = (PLUGIN / "KeychainBridge.swift").read_text(encoding="utf-8")
     assert "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in keychain, "Keychain uses the specified accessibility class"
     assert "kSecAttrSynchronizable as String: false" in keychain

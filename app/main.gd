@@ -22,6 +22,11 @@ var night := false
 var base: Sprite2D
 var night_base: Texture2D
 const DAY = preload("res://assets/living-room-day.png")
+var _phone := false
+var _control: Object
+var _control_visible := false
+var _capture: Capture
+var _capture_diagnostics := false
 
 func background():
 	var sprite := Sprite2D.new()
@@ -33,9 +38,21 @@ func background():
 func _ready():
 	Engine.max_fps = 30
 	get_tree().auto_accept_quit = false
-	if _phone_mode():
+	_phone = _phone_mode()
+	if _phone:
 		get_window().size_changed.connect(_update_phone_canvas)
 		_update_phone_canvas()
+		var smoke := not OS.get_environment("SMARTHOME_UI_SMOKE").is_empty()
+		var direct := smoke or "--capture" in OS.get_cmdline_user_args()
+		if OS.get_environment("SMARTHOME_I1_DIAGNOSTIC") == "1":
+			print("I1_ENTRY_PROBE phone=true direct=%s bridge=%s" % [direct, Engine.has_singleton("MijiaControlBridge")])
+		if not direct and Engine.has_singleton("MijiaControlBridge"):
+			_control = Engine.get_singleton("MijiaControlBridge")
+		else:
+			_open_capture()
+		if smoke:
+			add_child(load("res://tests/ui/phone/ios_smoke.gd").new())
+		return
 	add_child(room)
 	night_base = RoomBaseBaker.living_night(self,Vector2i(640,360))
 	base = background()
@@ -69,19 +86,32 @@ func _ready():
 	apply_device("air",{"offline":true})
 	apply_device("tv",{"on":false})
 	get_viewport().size_changed.connect(resize_room)
-	var phone := _phone_mode()
-	if not phone:
-		add_child(preload("res://ui/controls.gd").new())
-	if phone:
-		var capture := Capture.new()
-		capture.name = "Capture"
-		if OS.get_environment("SMARTHOME_UI_SMOKE_SUPPORTED") == "1":
-			capture._bridge = load("res://tests/ui/phone/smoke_bridge.gd").new()
-		if OS.get_environment("SMARTHOME_UI_SMOKE_KEYCHAIN") == "1":
-			capture._keychain = load("res://tests/ui/phone/smoke_keychain.gd").new()
-		add_child(capture)
-	if not OS.get_environment("SMARTHOME_UI_SMOKE").is_empty():
-		add_child(load("res://tests/ui/phone/ios_smoke.gd").new())
+	add_child(preload("res://ui/controls.gd").new())
+
+func _open_capture(diagnostics_only := false) -> void:
+	if is_instance_valid(_capture):
+		return
+	var capture := Capture.new()
+	capture.name = "Capture"
+	capture.diagnostics_only = diagnostics_only
+	_capture_diagnostics = diagnostics_only
+	if OS.get_environment("SMARTHOME_UI_SMOKE_SUPPORTED") == "1":
+		capture._bridge = load("res://tests/ui/phone/smoke_bridge.gd").new()
+	if OS.get_environment("SMARTHOME_UI_SMOKE_KEYCHAIN") == "1":
+		capture._keychain = load("res://tests/ui/phone/smoke_keychain.gd").new()
+	if _control:
+		capture.return_to_control.connect(_close_capture)
+		capture.control_available = true
+	_capture = capture
+	add_child(capture)
+
+func _close_capture() -> void:
+	if not is_instance_valid(_capture) or not (_capture_diagnostics or _capture.can_return_to_control()):
+		return
+	remove_child(_capture)
+	_capture.queue_free()
+	_capture = null
+	_capture_diagnostics = false
 
 func _phone_mode() -> bool:
 	return OS.has_feature("mobile") or "--capture" in OS.get_cmdline_user_args()
@@ -142,7 +172,27 @@ func set_night(value):
 	devices.curtain.modulate = Color("566287") if night else Color.WHITE
 
 func _process(delta):
-	tick(delta)
+	if not _phone:
+		tick(delta)
+	elif _control and not is_instance_valid(_capture):
+		if not _control_visible:
+			_control_visible = _control.show_control()
+		elif _control.take_diagnostics_request():
+			_control.hide_control()
+			_control_visible = false
+			_open_capture(true)
+		elif _control.take_capture_request():
+			_control.hide_control()
+			_control_visible = false
+			_open_capture()
+
+func _exit_tree() -> void:
+	if _control_visible and _control:
+		_control.hide_control()
+	if _phone:
+		room.free()
+		interior.free()
+		lighting.free()
 
 func tick(delta):
 	var visible_room := in_view()

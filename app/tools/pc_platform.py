@@ -59,11 +59,23 @@ def identity(test):
         write(win32cred, name, json.dumps(data))
     return data
 
-def mijia_session(vault, session=None):
+def mijia_session(vault, session=None, *, logout=False):
     # Publish the field list last so a failed write cannot mix two accounts.
     root = "m7/mijia/"
     fields = ("userId", "cUserId", "deviceId", "pass_o", "ua", "passToken",
               "ssecurity", "serviceToken", "expireTime")
+
+    if logout:
+        # Remove the pointer first, including when a previous save was interrupted.
+        names = ["current"] + [slot + "/" + key for slot in "ab" for key in fields]
+        failed = False
+        for name in names:
+            try:
+                vault.CredDelete(ROOT + root + name, 1)
+            except Exception as error:
+                if getattr(error, "winerror", None) != 1168:
+                    failed = True
+        return {"ok": not failed}
 
     try:
         current = json.loads(read(vault, root + "current"))
@@ -112,9 +124,9 @@ def run(req):
         return {"mb":0}
     if cmd=="identity":
         return identity(req["test"])
-    if cmd in ("mi_load", "mi_save"):
+    if cmd in ("mi_load", "mi_save", "mi_logout"):
         import win32cred
-        return mijia_session(win32cred, req["session"] if cmd=="mi_save" else None)
+        return mijia_session(win32cred, req["session"] if cmd=="mi_save" else None, logout=cmd=="mi_logout")
     if cmd in ("qr", "login_qr"):
         import qrcode, io
         buf = io.BytesIO()

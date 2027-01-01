@@ -54,10 +54,15 @@ func start(ws,local_only=false):
 	pc_id = LanPairing.cert_fingerprint(der).left(16)
 	hostname = "localhost" if test else identity.get("host",pc_id+".local")
 	protocol = PairProtocol.new(pc_id,der)
+	if test:
+		if listener.listen(0,"127.0.0.1")!=OK:
+			startup_error = "无法监听回环测试端口"
+			return false
+		port = listener.get_local_port()
+		return true
 	while port<=48290:
-		if listener.listen(port,"127.0.0.1" if test else "*")==OK:
-			if not test:
-				broadcast = OS.execute_with_pipe("python",["-S",ProjectSettings.globalize_path("res://tools/pc_bonjour.py")])
+		if listener.listen(port,"*")==OK:
+			broadcast = OS.execute_with_pipe("python",["-S",ProjectSettings.globalize_path("res://tools/pc_bonjour.py")])
 			return true
 		port+=1
 	startup_error = "配对端口 48271–48290 均不可用，请检查是否重复启动"

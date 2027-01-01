@@ -1,13 +1,31 @@
 name: iOS unsigned IPA
 on:
   workflow_dispatch:
+    inputs:
+      i1_diagnostic:
+        description: "Run all I1 simulator UI cases without capture smoke or packaging"
+        type: boolean
+        default: false
+      i1_curtain_only:
+        description: "Run only the curtain rotation diagnostic"
+        type: boolean
+        default: false
 permissions:
   contents: read
+env:
+  I1_BUNDLE_ID: com.example.smarthomepixel.i1batch1
 jobs:
   build:
     runs-on: macos-26
     timeout-minutes: 180
     steps:
+      - name: Validate diagnostic selection
+        shell: bash
+        run: |
+          if [ "${{ inputs.i1_diagnostic }}" = "true" ] && [ "${{ inputs.i1_curtain_only }}" = "true" ]; then
+            echo "Diagnostic modes are mutually exclusive" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -20,6 +38,15 @@ jobs:
           sudo xcode-select -s "$xcode_dir"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - name: Run I1 fake cloud and native contract checks
+        if: ${{ !inputs.i1_diagnostic && !inputs.i1_curtain_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          native=ios/plugins/SmartHomeNative
+          swiftc -swift-version 5 -o "$RUNNER_TEMP/i1-checks" "$native/MijiaWire.swift" "$native/MijiaVault.swift" "$native/MijiaInventory.swift" "$native/MijiaControl.swift" "$native/MijiaConfirmation.swift" "$native/MijiaProperty.swift" "$native/MijiaCatalogData.swift" "$native/MijiaOperation.swift" "$native/MijiaOperationData.swift" "$native/MijiaCommands.swift" "$native/MijiaCopy.swift" ios/tests/MijiaChecks.swift ios/tests/MijiaPropertyChecks.swift
+          "$RUNNER_TEMP/i1-checks"
+          python3 tools/test_m5_native_contract.py
       - name: Download official Godot 4.8 editor, templates, and source
         shell: bash
         run: |
@@ -66,7 +93,14 @@ jobs:
         run: |
           set -euo pipefail
           bash ios/plugins/SmartHomeNative/build_xcframework.sh "$GODOT_SOURCE" release
-          test -d app/ios/plugins/SmartHomeNative/SmartHomeNative.release.xcframework
+          native=app/ios/plugins/SmartHomeNative/SmartHomeNative.release.xcframework
+          test -d "$native"
+          for marker in SMARTHOME_TEST_FAIL_PAIR_SAVE PAIR_SAVE_TEST_INJECTED SMARTHOME_I1_CASE_SCOPE; do
+            grep -aFq "$marker" "$native/ios-arm64-simulator/libSmartHomeNative.a"
+            test -s "$native/ios-arm64/libSmartHomeNative.a"
+            if grep -aFq "$marker" "$native/ios-arm64/libSmartHomeNative.a"; then exit 1; fi
+          done
+          echo "Simulator-only save failure verified in both native slices"
           find app/ios/plugins/SmartHomeNative/SmartHomeNative.release.xcframework -name '*.a' -type f
       - name: Export Xcode project and build unsigned app
         shell: bash
@@ -75,14 +109,25 @@ jobs:
           "$GODOT_BIN" --headless --editor --path app --quit
           export_root="$RUNNER_TEMP/export"
           mkdir -p "$export_root"
+          python3 -c 'import os, pathlib; p = pathlib.Path("app/export_presets.cfg"); s = p.read_text(); old = "application/bundle_identifier=" + chr(34) + "com.example.smarthomepixel" + chr(34); assert s.count(old) == 1; p.write_text(s.replace(old, old.replace("com.example.smarthomepixel", os.environ["I1_BUNDLE_ID"])))'
+          if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then grep -qx 'application/export_project_only=true' app/export_presets.cfg; fi
           "$GODOT_BIN" --headless --path app --export-release iOS "$export_root/SmartHomePixel.ipa" 2>&1 | tee "$RUNNER_TEMP/godot-export.log"
+          if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then test ! -e "$export_root/SmartHomePixel.ipa"; fi
           test -d "$export_root/SmartHomePixel.xcodeproj"
           test -f "$export_root/SmartHomePixel/SmartHomePixel-Info.plist"
+          plutil -replace CFBundleDisplayName -string "SmartHomePixel I1" "$export_root/SmartHomePixel/SmartHomePixel-Info.plist"
           xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
           app="$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d -print -quit)"
           test -n "$app"
           echo "APP_PATH=$app" >> "$GITHUB_ENV"
+          # Verify the device executable even if smoke fails and packaging is blocked.
+          test -s "$app/SmartHomePixel"
+          if grep -aEq 'SMARTHOME_TEST_FAIL_PAIR_SAVE|PAIR_SAVE_TEST_INJECTED|SMARTHOME_I1_CASE_SCOPE' "$app/SmartHomePixel"; then
+            echo "Simulator fault injection leaked into device build" >&2
+            exit 1
+          fi
       - name: Run phone entry checks
+        if: ${{ !inputs.i1_diagnostic && !inputs.i1_curtain_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -92,6 +137,24 @@ jobs:
           grep -q '^STALE_SESSION: PASS' "$RUNNER_TEMP/stale-session-check.log"
           "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/scan_overlay_check.gd 2>&1 | tee "$RUNNER_TEMP/scan-overlay-check.log"
           grep -q '^SCAN_OVERLAY: PASS' "$RUNNER_TEMP/scan-overlay-check.log"
+      - id: i1_test_build
+        name: Build I1 test bundles for the arm64 simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/i1-ui"
+          exec > >(tee "$RUNNER_TEMP/i1-ui/test-build.log") 2>&1
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          cd ios/tests/SimulatorUI
+          xcodegen generate
+          # Neither test bundle links the Godot engine. Install the app separately at test time.
+          dd="$RUNNER_TEMP/i1-uitest-dd"
+          xcodebuild build-for-testing -project SmartHomePixelI1Tests.xcodeproj -scheme MijiaUITests \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
+          plans=("$dd"/Build/Products/*.xctestrun)
+          test "${#plans[@]}" -eq 1 && test -s "${plans[0]}" || exit 1
+          echo "I1_TEST_RUN=${plans[0]}" >> "$GITHUB_ENV"
       - id: sim_engine
         name: Build arm64 simulator engine
         timeout-minutes: 25
@@ -107,10 +170,17 @@ jobs:
           echo "[sim-engine] built $sim_lib"
       - id: sim_smoke
         name: Run iOS simulator smoke with real PC 6f27aa4 (iPhone 13 Pro)
+        if: ${{ !inputs.i1_diagnostic && !inputs.i1_curtain_only }}
         timeout-minutes: 45
         shell: bash
         run: |
           set -euo pipefail
+          smoke_dir="$RUNNER_TEMP/sim-smoke"
+          if [ -e "$smoke_dir" ] || [ -L "$smoke_dir" ]; then
+            preserved="$(mktemp -d "$(dirname "$smoke_dir")/.sim-smoke-preserved.XXXXXX")"
+            rmdir "$preserved"
+            mv "$smoke_dir" "$preserved"
+          fi
           cd "$GITHUB_WORKSPACE"
           export_root="$RUNNER_TEMP/export"
           sim_slice="$export_root/SmartHomePixel.xcframework/ios-arm64_x86_64-simulator/libgodot.a"
@@ -118,14 +188,55 @@ jobs:
           test -n "${SIM_LIB:-}"
           cp "$SIM_LIB" "$sim_slice"
           echo "[smoke] building simulator app"
-          xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 2>&1 | tee "$RUNNER_TEMP/xcodebuild-sim.log"
+          xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" build CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM="" ENABLE_BITCODE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 2>&1 | tee "$RUNNER_TEMP/xcodebuild-sim.log"
           sim_app="$(find "$RUNNER_TEMP/simdd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -type d -print -quit)"
           test -n "$sim_app"
-          smoke_dir="$RUNNER_TEMP/sim-smoke"
+          echo "I1_SIM_APP=$sim_app" >> "$GITHUB_ENV"
+          grep -aFq SMARTHOME_TEST_FAIL_PAIR_SAVE "$sim_app/SmartHomePixel"
+          grep -aFq PAIR_SAVE_TEST_INJECTED "$sim_app/SmartHomePixel"
           pc_dir="$RUNNER_TEMP/real-pc"
-          rm -rf "$smoke_dir" "$pc_dir"
+          rm -rf "$pc_dir"
           mkdir -p "$smoke_dir" "$pc_dir/valid" "$pc_dir/wrong" "$pc_dir/rescan" "$pc_dir/restore" "$pc_dir/fixtures"
-          trap 'for d in valid wrong rescan restore; do for f in qr-times.txt pin.txt heartbeat.txt info.json harness.log harness-error.txt; do if [ -f "$pc_dir/$d/$f" ]; then cp "$pc_dir/$d/$f" "$smoke_dir/pc-$d-$f" 2>/dev/null || true; fi; done; done' EXIT
+          mkdir -p "$pc_dir/native"
+          umask 077
+          cleanup_smoke() {
+            for d in valid wrong rescan restore native; do
+              touch "$pc_dir/$d/stop" || true
+              rm -f "$pc_dir/$d/compare.private" "$pc_dir/$d/compare.tmp"
+            done
+            for p in "${pid_valid:-}" "${pid_wrong:-}" "${pid_rescan:-}" "${pid_restore:-}" "${pid_native:-}"; do
+              if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then kill "$p" >/dev/null 2>&1 || true; fi
+            done
+            for p in "${pid_valid:-}" "${pid_wrong:-}" "${pid_rescan:-}" "${pid_restore:-}" "${pid_native:-}"; do
+              if [ -n "$p" ]; then wait "$p" 2>/dev/null || true; fi
+            done
+            if [ -n "${user_dir:-}" ]; then rm -f "$user_dir/ui-fixture/"*.private; fi
+            if [ -n "${udid13:-}" ]; then
+              xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
+              xcrun simctl delete "$udid13" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$pc_dir"
+          }
+          trap cleanup_smoke EXIT
+          # Short codes are private IPC, not logs or evidence. Compare without echoing values.
+          compare_code() {
+            local pc="$pc_dir/$1/compare.private" phone="$user_dir/ui-fixture/$2.private"
+            for _ in $(seq 1 40); do [ -s "$pc" ] && break; sleep 0.25; done
+            "$PY" - "$pc" "$phone" "$3" <<'PY'
+          import pathlib, re, sys
+          a,b = [pathlib.Path(p).read_bytes() for p in sys.argv[1:3]]
+          if not all(re.fullmatch(rb"[0-9]{6}", value) for value in (a,b)):
+              raise SystemExit("missing or invalid comparison input")
+          if (a == b) != (sys.argv[3] == "equal"):
+              raise SystemExit("pair comparison failed")
+          PY
+            rm -f "$pc" "$phone"
+          }
+          # Only status and timings go to the job log, including on failure.
+          report_status() {
+            grep -E '^(SMOKE_RESULT: (PASS|FAIL)|[a-zA-Z0-9_]+=(true|false)|qr_requested=[a-z]+ at_ms=[0-9]+|qr_delivery=[a-z]+ elapsed_ms=[0-9]+|pc_result=[a-z_]+ status=-?[0-9]+ at=[0-9.]+)$' "$1" || true
+            grep -E '^ERROR: (workflow did not provide qr_[a-z]+\.png|wrong-code page missing|keychain failure page not shown|expected unsaved pairing after injected keychain failure)$' "$1" || true
+          }
           PY="python3"
           if ! "$PY" -c 'import cryptography, qrcode, PIL, zxingcpp' >/dev/null 2>&1; then
             python3 -m venv "$RUNNER_TEMP/pyenv"
@@ -154,11 +265,12 @@ jobs:
             udid13="$(xcrun simctl create "M7-1170x2532" "iPhone 14" "$runtime" 2>/dev/null || true)"
           fi
           test -n "$udid13"
+          xcrun simctl list devices -j | python3 -c 'import json,os,sys; devices=json.load(sys.stdin)["devices"]; runtime,device=next((r,d) for r,rows in devices.items() for d in rows if d["udid"]==sys.argv[1]); assert device["deviceTypeIdentifier"]; print("I1_SIM_RUNTIME="+runtime); print("I1_SIM_TYPE="+device["deviceTypeIdentifier"])' "$udid13" >> "$GITHUB_ENV"
           echo "[smoke] device1=$(xcrun simctl list devices | grep "$udid13" | head -1)"
           xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
           xcrun simctl boot "$udid13" || true
           xcrun simctl bootstatus "$udid13" -b
-          xcrun simctl uninstall "$udid13" com.example.smarthomepixel >/dev/null 2>&1 || true
+          xcrun simctl uninstall "$udid13" "$I1_BUNDLE_ID" >/dev/null 2>&1 || true
           xcrun simctl install "$udid13" "$sim_app"
           echo "[smoke] installed fresh on iPhone 13 Pro"
           # 手机走查临扫码前写 need_<name>，这时才让对应电脑端出码（正式码有效期 180 秒）。
@@ -166,8 +278,14 @@ jobs:
             local fix="$1" name mode src dst ready
             for name in valid wrong rescan; do
               [ -f "$fix/need_$name" ] || continue
+              local request received trigger delivered
+              request="$(cat "$fix/need_$name")"
+              [[ "$request" =~ ^[0-9]{13}$ ]]
+              received="$("$PY" -c 'import time; print(time.time_ns()//1000000)')"
+              echo "[smoke] $name request_seen_ms=$((received-request))"
               rm -f "$fix/need_$name"
               mode="$name"
+              trigger="$("$PY" -c 'import time; print(time.time_ns()//1000000)')"
               if [ "$name" = valid ]; then
                 touch "$pc_dir/valid/trigger-valid"; ready=valid-ready.txt
                 src="$pc_dir/valid/qr_valid.png"; dst=qr_valid.png
@@ -179,13 +297,19 @@ jobs:
               test -f "$pc_dir/$mode/$ready"
               grep -q '"test":true' "$pc_dir/$mode/info.json"
               grep -q '"connection_null":true' "$pc_dir/$mode/info.json"
+              local original="$(basename "$src")"
               if [ "$name" = wrong ]; then
                 "$PY" "$pc_dir/genfix.py" "$pc_dir" wrongcode
                 src="$pc_dir/fixtures/qr_wrongcode.png"; dst=qr_wrongcode.png
               fi
               cp "$src" "$fix/$dst.tmp" && mv "$fix/$dst.tmp" "$fix/$dst"
-              cp "$src" "$smoke_dir/actual-pc-$name-qr.png"
-              echo "[smoke] $(date +%s) served $dst: $(tail -1 "$pc_dir/$mode/qr-times.txt")"
+              delivered="$("$PY" -c 'import time; print(time.time_ns()//1000000)')"
+              local pc_seen gen_begin generated suffix=""
+              if [ "$mode" = valid ]; then suffix=valid-; fi
+              pc_seen="$(cat "$pc_dir/$mode/timing-${suffix}received")"
+              gen_begin="$(cat "$pc_dir/$mode/timing-$original-begin")"
+              generated="$(cat "$pc_dir/$mode/timing-$original-generated")"
+              echo "[smoke] $name trigger_ms=$((trigger-request)) pc_received_ms=$((pc_seen-request)) generation_ms=$((generated-gen_begin)) generated_ms=$((generated-request)) delivered_ms=$((delivered-request))"
             done
           }
           run_smoke() {
@@ -198,9 +322,12 @@ jobs:
             local keychain="${7:-}"
             local standin="${8:-}"
             echo "[smoke] starting $tag mode=$mode"
-            xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+            xcrun simctl terminate "$udid" "$I1_BUNDLE_ID" >/dev/null 2>&1 || true
             sleep 1
             local log="$smoke_dir/sim-app-$tag.log"
+            local fail_save=0
+            if [ "$mode" = walkthrough ]; then fail_save=1; fi
+            SIMCTL_CHILD_SMARTHOME_TEST_FAIL_PAIR_SAVE="$fail_save" \
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE="$mode" \
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_TAG="$tag" \
             SIMCTL_CHILD_SMARTHOME_UI_LAUNCH_INDEX="$index" \
@@ -208,10 +335,10 @@ jobs:
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_SUPPORTED="$supported" \
             SIMCTL_CHILD_SMARTHOME_UI_SMOKE_KEYCHAIN="$keychain" \
             SIMCTL_CHILD_SMARTHOME_SCAN_STANDIN="$standin" \
-              xcrun simctl launch --console-pty "$udid" com.example.smarthomepixel > "$log" 2>&1 &
+              xcrun simctl launch --console-pty "$udid" "$I1_BUNDLE_ID" > "$log" 2>&1 &
             local launcher=$!
             local container
-            container="$(xcrun simctl get_app_container "$udid" com.example.smarthomepixel data)"
+            container="$(xcrun simctl get_app_container "$udid" "$I1_BUNDLE_ID" data)"
             local user_dir="$container/Documents"
             local report="$user_dir/ui-smoke/report-$tag.txt"
             for poll in $(seq 1 480); do
@@ -224,7 +351,6 @@ jobs:
               done
               if ! kill -0 "$launcher" 2>/dev/null; then
                 echo "app exited before writing report ($tag)" >&2
-                cat "$log" >&2 || true
                 kill -9 "$launcher" >/dev/null 2>&1 || true
                 return 1
               fi
@@ -232,36 +358,37 @@ jobs:
             done
             if [ ! -f "$report" ]; then
               echo "report timeout ($tag)" >&2
-              cat "$log" >&2 || true
-              xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+              xcrun simctl terminate "$udid" "$I1_BUNDLE_ID" >/dev/null 2>&1 || true
               kill -9 "$launcher" >/dev/null 2>&1 || true
               return 1
             fi
             sleep 2
             if ! kill -0 "$launcher" 2>/dev/null; then
               echo "app exited after report ($tag)" >&2
-              cat "$log" >&2 || true
               kill -9 "$launcher" >/dev/null 2>&1 || true
               return 1
             fi
             cp "$report" "$smoke_dir/report-$tag.txt"
             cp "$user_dir/ui-smoke/"*.png "$smoke_dir/" 2>/dev/null || true
             xcrun simctl io "$udid" screenshot "$smoke_dir/host-$tag.png" || true
-            cat "$smoke_dir/report-$tag.txt"
+            report_status "$smoke_dir/report-$tag.txt"
+            if [ "$mode" = walkthrough ]; then
+              test -f "$user_dir/PAIR_SAVE_TEST_INJECTED"
+              rm "$user_dir/PAIR_SAVE_TEST_INJECTED"
+            fi
             grep -q '^SMOKE_RESULT: PASS$' "$smoke_dir/report-$tag.txt"
             if grep -q 'SCRIPT ERROR' "$log"; then
               echo "script error in log ($tag)" >&2
-              cat "$log" >&2
               return 1
             fi
             echo "[smoke] $tag report written, stopping app"
-            xcrun simctl terminate "$udid" com.example.smarthomepixel >/dev/null 2>&1 || true
+            xcrun simctl terminate "$udid" "$I1_BUNDLE_ID" >/dev/null 2>&1 || true
             sleep 1
             kill "$launcher" >/dev/null 2>&1 || true
             sleep 1
             kill -9 "$launcher" >/dev/null 2>&1 || true
           }
-          xcrun simctl privacy "$udid13" revoke camera com.example.smarthomepixel || true
+          xcrun simctl privacy "$udid13" revoke camera "$I1_BUNDLE_ID" || true
           for i in 1 2 3; do
             run_smoke "$udid13" "13pro-launch-$i" "launch" "$i" "13pro-" "" ""
             grep -q '^cold_launch_ok=true$' "$smoke_dir/report-13pro-launch-$i.txt"
@@ -280,18 +407,24 @@ jobs:
           pid_rescan=$!
           "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$pc_dir/restore" --mode=restore --stop="$pc_dir/restore/stop" --timeout=1500 > "$pc_dir/restore/harness.log" 2>&1 &
           pid_restore=$!
+          "$GODOT_BIN" --headless --path app -s res://tests/ui/phone/pc_fixture_service.gd -- --out="$pc_dir/native" --mode=native --stop="$pc_dir/native/stop" --timeout=1500 > "$pc_dir/native/harness.log" 2>&1 &
+          pid_native=$!
           for poll in $(seq 1 480); do
             ready=0
-            for d in valid wrong rescan restore; do [ -f "$pc_dir/$d/harness-started.txt" ] && ready=$((ready+1)); done
-            [ "$ready" -eq 4 ] && break
+            for d in valid wrong rescan restore native; do [ -f "$pc_dir/$d/harness-started.txt" ] && ready=$((ready+1)); done
+            [ "$ready" -eq 5 ] && break
             sleep 0.5
           done
-          for d in valid wrong rescan restore; do
+          for d in valid wrong rescan restore native; do
             if [ ! -f "$pc_dir/$d/harness-started.txt" ]; then
               echo "PC harness $d failed to start" >&2
-              cat "$pc_dir/$d/harness.log" >&2 || true
               exit 1
             fi
+          done
+          for d in valid wrong rescan restore native; do
+            start="$(cat "$pc_dir/$d/timing-dependency")"
+            end="$(cat "$pc_dir/$d/timing-started")"
+            echo "[smoke] $d dependency_start_ms=$start ready_ms=$end elapsed_ms=$((end-start))"
           done
           cat > "$pc_dir/genfix.py" <<'PY'
           import base64, json, os, pathlib, shutil, sys, qrcode, zxingcpp
@@ -325,10 +458,8 @@ jobs:
           for poll in $(seq 1 240); do [ -f "$pc_dir/valid/harness-ready.txt" ] && break; sleep 0.5; done
           if [ ! -f "$pc_dir/valid/harness-ready.txt" ]; then
             echo "PC harness valid QR generation failed" >&2
-            cat "$pc_dir/valid/harness.log" >&2 || true
             exit 1
           fi
-          cat "$pc_dir/valid/info.json"
           grep -q '"test":true' "$pc_dir/valid/info.json"
           grep -q '"connection_null":true' "$pc_dir/valid/info.json"
           for pair in "valid:$pid_valid" "wrong:$pid_wrong" "rescan:$pid_rescan"; do
@@ -336,7 +467,6 @@ jobs:
             p="${pair##*:}"
             if ! kill -0 "$p" 2>/dev/null; then
               echo "PC harness $d exited after ready" >&2
-              cat "$pc_dir/$d/harness.log" >&2 || true
               exit 1
             fi
             echo "[smoke] PC harness $d alive pid=$p"
@@ -344,13 +474,13 @@ jobs:
           "$PY" "$pc_dir/genfix.py" "$pc_dir"
           cp "$pc_dir/valid/qr_expired.png" "$smoke_dir/actual-pc-stale-qr.png"
           cp "$pc_dir"/valid/info.json "$smoke_dir/actual-pc-valid-info.json"
-          container13="$(xcrun simctl get_app_container "$udid13" com.example.smarthomepixel data)"
+          container13="$(xcrun simctl get_app_container "$udid13" "$I1_BUNDLE_ID" data)"
           user_dir="$container13/Documents"
           test -d "$user_dir/ui-smoke"
           mkdir -p "$user_dir/ui-fixture"
           cp "$pc_dir/fixtures/"* "$user_dir/ui-fixture/"
           echo "[smoke] fixtures copied to $user_dir/ui-fixture"
-          xcrun simctl privacy "$udid13" revoke camera com.example.smarthomepixel || true
+          xcrun simctl privacy "$udid13" revoke camera "$I1_BUNDLE_ID" || true
           run_smoke "$udid13" "13pro-walkthrough" "walkthrough" "" "13pro-" "" ""
           R="$smoke_dir/report-13pro-walkthrough.txt"
           for key in font_has_cjk=true font_is_sans=true ok_entry_scan_button=true ok_camera_denied=true ok_qr_invalid=true ok_qr_expired=true ok_wrong_short_code=true ok_rescan_400_pair_again=true ok_local_net_code_page=true ok_keychain_failure_page=true ok_15_rooms=true ok_portrait_drag_scroll=true ok_portrait_drag_no_shoot=true ok_room_list_bottom=true ok_capture_entry=true ok_landscape_drag_scroll=true ok_landscape_drag_no_shoot=true ok_landscape_room_list=true ok_roomlist_connect_back=true ok_all_done_back=true ok_home_selection_names=true ok_walkthrough=true safe_ok_landscape_entry=true safe_ok_code_page=true; do
@@ -362,17 +492,11 @@ jobs:
           for f in 13pro-01-entry.png 13pro-02-landscape-entry.png 13pro-03-camera-denied.png 13pro-04-qr-invalid.png 13pro-05-qr-expired.png 13pro-06-short-code-failed.png 13pro-07-repair-qr.png 13pro-08-short-code.png 13pro-09-code-local-net.png 13pro-10-keychain-failure.png 13pro-11-room-list-top.png 13pro-12-room-list-bottom.png 13pro-13-scanning.png 13pro-14-room-list-landscape-bottom.png 13pro-15-all-done.png 13pro-16-home-selection.png; do
             test -f "$smoke_dir/$f"
           done
-          for poll in $(seq 1 40); do [ -s "$pc_dir/valid/pin.txt" ] && [ -s "$pc_dir/rescan/pin.txt" ] && [ -s "$pc_dir/wrong/pin.txt" ] && break; sleep 0.25; done
-          valid_pin="$(cat "$pc_dir/valid/pin.txt")"
-          rescan_pin="$(cat "$pc_dir/rescan/pin.txt")"
-          wrong_pin="$(cat "$pc_dir/wrong/pin.txt")"
-          grep -q "^short_code=$valid_pin$" "$R"
-          grep -q "^rescan_code=$rescan_pin$" "$R"
-          wrong_phone="$(grep '^wrong_code=' "$R" | tail -1 | cut -d= -f2)"
-          test -n "$wrong_phone"
-          test "$wrong_phone" != "$wrong_pin"
-          echo "[smoke] real PC pins match: valid=$valid_pin rescan=$rescan_pin wrong_phone=$wrong_phone wrong_pc=$wrong_pin"
-          xcrun simctl privacy "$udid13" grant camera com.example.smarthomepixel || true
+          compare_code valid valid equal
+          compare_code rescan rescan equal
+          compare_code wrong wrong different
+          echo "[smoke] synthetic PC pairing codes verified"
+          xcrun simctl privacy "$udid13" grant camera "$I1_BUNDLE_ID" || true
           run_smoke "$udid13" "13pro-unsupported" "unsupported" "" "13pro-" "" ""
           U="$smoke_dir/report-13pro-unsupported.txt"
           grep -q '^capability_code=1001$' "$U"
@@ -392,7 +516,6 @@ jobs:
           touch "$pc_dir/restore/trigger"
           for poll in $(seq 1 240); do [ -f "$pc_dir/restore/harness-ready.txt" ] && break; sleep 0.5; done
           test -f "$pc_dir/restore/harness-ready.txt"
-          cat "$pc_dir/restore/info.json"
           grep -q '"test":true' "$pc_dir/restore/info.json"
           grep -q '"connection_null":true' "$pc_dir/restore/info.json"
           kill -0 "$pid_restore"
@@ -403,9 +526,7 @@ jobs:
           run_smoke "$udid13" "13pro-restore-pair" "restore_pair" "" "13pro-" "1" "1"
           RP="$smoke_dir/report-13pro-restore-pair.txt"
           grep -q '^ok_restore_pair=true$' "$RP"
-          for poll in $(seq 1 40); do [ -s "$pc_dir/restore/pin.txt" ] && break; sleep 0.25; done
-          restore_pin="$(cat "$pc_dir/restore/pin.txt")"
-          grep -q "^restore_short_code=$restore_pin$" "$RP"
+          compare_code restore restore equal
           test -f "$smoke_dir/13pro-restore-pair-room-list.png"
           run_smoke "$udid13" "13pro-restore-online" "restore_online" "" "13pro-" "1" "1"
           RO="$smoke_dir/report-13pro-restore-online.txt"
@@ -418,16 +539,204 @@ jobs:
           RF="$smoke_dir/report-13pro-restore-offline.txt"
           grep -q '^ok_restore_offline=true$' "$RF"
           test -f "$smoke_dir/13pro-restore-offline-room-list.png"
-          for d in valid wrong rescan; do touch "$pc_dir/$d/stop"; done
-          for p in "$pid_valid" "$pid_wrong" "$pid_rescan"; do
+          # Separate PC session, no fake credentials or connection metadata, real simulator Keychain.
+          rm -f "$user_dir/capture_connection.json" "$user_dir/smoke_keychain.json"
+          test ! -e "$user_dir/PAIR_SAVE_TEST_INJECTED"
+          touch "$pc_dir/native/trigger"
+          for poll in $(seq 1 240); do [ -f "$pc_dir/native/harness-ready.txt" ] && break; sleep 0.5; done
+          test -f "$pc_dir/native/harness-ready.txt"
+          grep -q '"test":true' "$pc_dir/native/info.json"
+          grep -q '"connection_null":true' "$pc_dir/native/info.json"
+          cp "$pc_dir/native/qr_restore.png" "$user_dir/ui-fixture/qr_restore.png"
+          run_smoke "$udid13" "native-pair" "restore_pair" "" "native-" "1" ""
+          compare_code native restore equal
+          grep -q '^native_keychain=true$' "$smoke_dir/report-native-pair.txt"
+          grep -q '^ok_restore_pair=true$' "$smoke_dir/report-native-pair.txt"
+          test -s "$user_dir/capture_connection.json"
+          test ! -e "$user_dir/smoke_keychain.json"
+          run_smoke "$udid13" "native-reopen" "restore_online" "" "native-" "1" ""
+          grep -q '^native_keychain=true$' "$smoke_dir/report-native-reopen.txt"
+          grep -q '^ok_restore_online=true$' "$smoke_dir/report-native-reopen.txt"
+          test ! -e "$user_dir/smoke_keychain.json"
+          test ! -e "$user_dir/PAIR_SAVE_TEST_INJECTED"
+          echo "[smoke] native save and restart passed"
+          for d in valid wrong rescan native; do touch "$pc_dir/$d/stop"; done
+          for p in "$pid_valid" "$pid_wrong" "$pid_rescan" "$pid_native"; do
             if kill -0 "$p" 2>/dev/null; then kill "$p" >/dev/null 2>&1 || true; fi
           done
-          cp "$pc_dir"/valid/harness.log "$smoke_dir/pc-valid-harness.log" || true
-          cp "$pc_dir"/wrong/harness.log "$smoke_dir/pc-wrong-harness.log" || true
-          cp "$pc_dir"/rescan/harness.log "$smoke_dir/pc-rescan-harness.log" || true
-          cp "$pc_dir"/restore/harness.log "$smoke_dir/pc-restore-harness.log" || true
-          xcrun simctl shutdown "$udid13" >/dev/null 2>&1 || true
+          "$PY" ios/tests/SimulatorUI/prepare_smoke_upload.py "$smoke_dir" "$smoke_dir/share"
+          test -s "$smoke_dir/share/candidate-manifest.json"
+          echo "share_ready=true" >> "$GITHUB_OUTPUT"
+      - name: Upload simulator smoke evidence
+        if: ${{ !cancelled() && steps.sim_smoke.outcome == 'success' && steps.sim_smoke.outputs.share_ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-smoke-1.0.9
+          path: ${{ runner.temp }}/sim-smoke/share/
+          if-no-files-found: error
+      - id: i1_ui
+        if: ${{ !cancelled() && steps.sim_engine.outcome == 'success' }}
+        name: Tap the I1 controls on a fresh iPhone simulator
+        timeout-minutes: 120
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/i1-ui"
+          sim_ui_dir="${GITHUB_WORKSPACE:-$PWD}/ios/tests/SimulatorUI"
+          if [ -f "$PWD/curtain_diag.py" ]; then sim_ui_dir="$PWD"; fi
+          exec 3>&1
+          exec > "$RUNNER_TEMP/i1-ui/setup.log" 2>&1
+          share_dir="$RUNNER_TEMP/i1-ui/share"
+          if [ -e "$share_dir" ] || [ -L "$share_dir" ]; then
+            preserved="$(mktemp -d "$(dirname "$share_dir")/.share-preserved.XXXXXX")"
+            rmdir "$preserved"
+            mv "$share_dir" "$preserved"
+          fi
+          result="$RUNNER_TEMP/i1.xcresult"
+          # Older Bash treats an empty array as unset under nounset.
+          args=(-resultBundlePath "$result")
+          if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then
+            args+=(-only-testing:MijiaUITests/MijiaUITests/testOwnerCurtainDragAcrossOrientations)
+          elif [ "${{ inputs.i1_diagnostic }}" = "true" ]; then
+            args+=(-only-testing:MijiaUITests)
+          fi
+          if [ -z "${I1_SIM_RUNTIME:-}" ] || [ -z "${I1_SIM_TYPE:-}" ]; then
+            export I1_SIM_RUNTIME="$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; rows=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and "iOS" in x["name"]]; print(max(rows,key=lambda x:tuple(map(int,x["version"].split("."))))["identifier"])')"
+            export I1_SIM_TYPE="$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"]=="iPhone 13 Pro"))')"
+          fi
+          if [ ! -d "${I1_SIM_APP:-}" ]; then
+            export I1_SIM_APP="$RUNNER_TEMP/simdd/Build/Products/Release-iphonesimulator/SmartHomePixel.app"
+            export_root="$RUNNER_TEMP/export"
+            cp "$SIM_LIB" "$export_root/SmartHomePixel.xcframework/ios-arm64_x86_64-simulator/libgodot.a"
+            xcodebuild -project "$export_root/SmartHomePixel.xcodeproj" -scheme SmartHomePixel -configuration Release \
+              -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simdd" \
+              build CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM="" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES EXCLUDED_ARCHS=x86_64 \
+              > "$RUNNER_TEMP/i1-ui/simulator-build.log" 2>&1
+          fi
+          device="$(xcrun simctl create I1-UI "${I1_SIM_TYPE:?}" "${I1_SIM_RUNTIME:?}")"
+          collect_timeline() {
+            local app_data
+            local diagnostic_script="${sim_ui_dir:-$PWD}/curtain_diag.py"
+            if [ -f "$PWD/curtain_diag.py" ]; then diagnostic_script=./curtain_diag.py; fi
+            app_data="$(xcrun simctl get_app_container "$device" "$I1_BUNDLE_ID" data 2>/dev/null || true)"
+            app_diag="$RUNNER_TEMP/i1-ui/curtain-app-source.jsonl"
+            if [ -n "$app_data" ] && [ -f "$app_data/Documents/i1-curtain-drag.jsonl" ]; then
+              cp "$app_data/Documents/i1-curtain-drag.jsonl" "$app_diag"
+            else
+              : > "$app_diag"
+            fi
+            curtain_status=0
+            success_arg=()
+            if [ "${status:-unknown}" = "0" ]; then success_arg=(--success); fi
+            if ( : >&3 ) 2>/dev/null; then
+              python3 "$diagnostic_script" --both "$app_diag" "$RUNNER_TEMP/i1-ui/xcode-test.log" "$RUNNER_TEMP/i1-ui/curtain-summary.jsonl" ${success_arg[@]+"${success_arg[@]}"} 1>&3 2>> "$RUNNER_TEMP/i1-ui/setup.log" || curtain_status=$?
+            else
+              python3 "$diagnostic_script" --both "$app_diag" "$RUNNER_TEMP/i1-ui/xcode-test.log" "$RUNNER_TEMP/i1-ui/curtain-summary.jsonl" ${success_arg[@]+"${success_arg[@]}"} 2>> "$RUNNER_TEMP/i1-ui/setup.log" || curtain_status=$?
+            fi
+            rm -f "$app_diag"
+            if [ -n "$app_data" ] && [ -f "$app_data/Documents/i1-control-events.log" ]; then
+              grep -E '^I1_CONTROL test[A-Za-z]+ [0-9]+[.][0-9]+ (storage-(native|synthetic)|cover-(visible|hidden|background)|scan-hit|primary-pressed|photo-(dialog-shown|save-hit|cancel-hit)|play-dispatched|child-(hub|lumi)-(lamp|wall|curtain|plug)|diffuser-(enable|disable)|unexpected-handoff|scan-return-[a-z]+|page-[a-z]+-[a-z]+|attached-(login|scan|home|cleanup|expired)|reminder-(appeared|hit|disappeared|expired)|(houses|rooms)-hint-(shown|hidden)|owner-(list-b-request|list-b-returned-splits|list-b-parent-write-(10|11|12)-1-0|list-b-left-write-entered|foreground-inventory-(entered|released)|cold-snapshot-saved|cold-inventory-entered|cold-inventory-released|cold-readonly|cold-held-visible|cold-held-ready|owner-disabled-hollow-verified|restart-requests-settled|restart-property-entered|restart-property-fenced)|owner-list-b-counts-(panel|triple|double|neutral)-[0-9]+-[0-9]+-[0-9]+)( scope=[0-9a-fA-F-]{36})?$' \
+                "$app_data/Documents/i1-control-events.log" > "$RUNNER_TEMP/i1-ui/app-timeline.log" || true
+            fi
+            : > "$RUNNER_TEMP/i1-ui/curtain-timeline-collected"
+          }
+          collect_and_close() {
+            if [ ! -f "$RUNNER_TEMP/i1-ui/curtain-timeline-collected" ]; then
+              collect_timeline || true
+            fi
+            xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+            xcrun simctl delete "$device" >/dev/null 2>&1 || true
+          }
+          trap collect_and_close EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$I1_SIM_APP"
+          if [ "${{ inputs.i1_diagnostic }}" = "true" ] || [ "${{ inputs.i1_curtain_only }}" = "true" ]; then
+            # Simulator permissions live in Mach-O, separately from the host signature.
+            codesign -dvv --entitlements :- "$I1_SIM_APP" > "$RUNNER_TEMP/i1-ui/signature-diagnostic.log" 2>&1 || true
+            xcrun otool -l "$I1_SIM_APP/SmartHomePixel" | grep -E 'sectname (__entitlements|__ents_der)' || true
+          fi
+          cd "${sim_ui_dir:-$PWD}"
+          sim_ui_dir="$PWD"
+          status=0
+          xcodebuild test-without-building -xctestrun "${I1_TEST_RUN:?}" \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 900 \
+            -maximum-test-execution-time-allowance 900 \
+            "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" | python3 ./curtain_console_filter.py || status=$?
+          collect_timeline
+          report_status="${curtain_status:-0}"
+          if [ -d "$result" ]; then
+            xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/i1-ui/test-summary.json" || report_status=$?
+            if [ "$report_status" -eq 0 ] && [ "${{ inputs.i1_curtain_only }}" = "true" ]; then
+              xcrun xcresulttool get test-results tests --path "$result" > "$RUNNER_TEMP/i1-ui/test-tree.json" || report_status=$?
+              if [ "$report_status" -eq 0 ]; then
+                test_id="$(python3 curtain_only_report.py --test-id "$RUNNER_TEMP/i1-ui/test-tree.json")" || report_status=$?
+              fi
+              if [ "$report_status" -eq 0 ]; then
+                xcrun xcresulttool get test-results test-details --path "$result" --test-id "$test_id" > "$RUNNER_TEMP/i1-ui/test-details.json" || report_status=$?
+              fi
+            fi
+            if [ "$report_status" -eq 0 ]; then
+              xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/i1-attachments" || report_status=$?
+            fi
+            if [ "$report_status" -eq 0 ]; then
+              report_script=ios_report.py
+              report_arg="${{ inputs.i1_diagnostic }}"
+              if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then report_script=curtain_only_report.py; report_arg="$RUNNER_TEMP/i1-ui/test-tree.json"; fi
+              if python3 "$report_script" "$RUNNER_TEMP/i1-attachments" "$RUNNER_TEMP/i1-ui/screenshots" "$status" "$report_arg" > "$RUNNER_TEMP/i1-ui/ios-report.stdout.log" 2> "$RUNNER_TEMP/i1-ui/ios-report.stderr.log"; then
+                :
+              else
+                report_status=$?
+                echo "I1_REPORT failed"
+              fi
+            fi
+            if [ "$status" -eq 0 ] && [ "$report_status" -eq 0 ]; then
+              evidence_py=python3
+              if [ -x "$RUNNER_TEMP/pyenv/bin/python" ]; then
+                evidence_py="$RUNNER_TEMP/pyenv/bin/python"
+              elif ! python3 -c 'import PIL, zxingcpp' >/dev/null 2>&1; then
+                python3 -m venv "$RUNNER_TEMP/evidence-env"
+                "$RUNNER_TEMP/evidence-env/bin/pip" install --quiet pillow zxing-cpp
+                evidence_py="$RUNNER_TEMP/evidence-env/bin/python"
+              fi
+              if [ "${{ inputs.i1_curtain_only }}" = "true" ] || "$evidence_py" ios_scroll.py "$RUNNER_TEMP/i1-ui" > "$RUNNER_TEMP/i1-ui/ios-scroll.stdout.log" 2> "$RUNNER_TEMP/i1-ui/ios-scroll.stderr.log"; then
+                :
+              else
+                report_status=$?
+                echo "I1_REPORT scroll validation failed"
+              fi
+            fi
+          else
+            echo "Missing XCTest result bundle" >&2
+            report_status=1
+          fi
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          if [ "$report_status" -ne 0 ]; then
+            if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then echo 'I1_CURTAIN_EVIDENCE {"status":"invalid","error":"execution-evidence-invalid"}' >&3; fi
+            exit "$report_status"
+          fi
+          share_mode=()
+          if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then share_mode=(--curtain-only); fi
+          if "$evidence_py" prepare_i1_upload.py "$RUNNER_TEMP/i1-ui" "$RUNNER_TEMP/i1-ui/share" "$status" "$report_status" ${share_mode[@]+"${share_mode[@]}"} > "$RUNNER_TEMP/i1-ui/share-prep.stdout.log" 2> "$RUNNER_TEMP/i1-ui/share-prep.stderr.log"; then
+            :
+          else
+            share_status=$?
+            if [ "${{ inputs.i1_curtain_only }}" = "true" ]; then echo 'I1_CURTAIN_EVIDENCE {"status":"invalid","error":"share-preparation-invalid"}' >&3; fi
+            echo "I1_SHARE preparation failed"
+            exit "$share_status"
+          fi
+          test -s "$RUNNER_TEMP/i1-ui/share/candidate-manifest.json"
+          echo "share_ready=true" >> "$GITHUB_OUTPUT"
+      - name: Upload I1 simulator evidence
+        if: ${{ !cancelled() && steps.i1_ui.outcome == 'success' && steps.i1_ui.outputs.share_ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartHomePixel-I1-simulator
+          path: ${{ runner.temp }}/i1-ui/share/
+          if-no-files-found: error
       - name: Package and verify unsigned IPA
+        if: ${{ success() && !inputs.i1_diagnostic && !inputs.i1_curtain_only && steps.sim_smoke.outcome == 'success' && steps.i1_ui.outcome == 'success' }}
         shell: bash
         run: |
           set -euxo pipefail
@@ -435,9 +744,11 @@ jobs:
           info="$app/Info.plist"
           plutil -lint "$info"
           plutil -p "$info"
-          test "$(plutil -extract CFBundleIdentifier raw "$info")" = "com.example.smarthomepixel"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.8"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = "$I1_BUNDLE_ID"
+          test "$(plutil -extract CFBundleDisplayName raw "$info")" = "SmartHomePixel I1"
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "1.0.9"
           test -n "$(plutil -extract NSCameraUsageDescription raw "$info")"
+          test -n "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$info")"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$info")"
           plutil -extract NSBonjourServices json -o - "$info" | grep -q '_smarthome._tcp'
           orient="$(plutil -extract UISupportedInterfaceOrientations json -o - "$info")"
@@ -453,7 +764,7 @@ jobs:
           exe="$app/$(plutil -extract CFBundleExecutable raw "$info")"
           test -x "$exe"
           # 模拟器替身不能出现在真机包里。
-          if grep -a -q -e 'SMARTHOME_SCAN_STANDIN' -e 'RoomScanStandIn' "$exe"; then exit 1; fi
+          if grep -a -q -e 'SMARTHOME_SCAN_STANDIN' -e 'RoomScanStandIn' -e 'SMARTHOME_I1_FIXTURE' -e 'MijiaSimulator' "$exe"; then exit 1; fi
           # Swift 符号会压缩框架类名，这里查自家叠层类名和 RoomPlan 链接。
           grep -a -q 'RoomScanOverlay' "$exe"
           otool -L "$exe" | grep -q 'RoomPlan.framework'
@@ -463,35 +774,18 @@ jobs:
             echo "unexpected code signature on app" >&2
             exit 1
           fi
-          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-unsigned-1.0.8.ipa"
+          rm -rf "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/SmartHomePixel-I1-batch1-unsigned.ipa"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$app" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry SmartHomePixel-unsigned-1.0.8.ipa Payload
-          unzip -tq SmartHomePixel-unsigned-1.0.8.ipa
-          ls -l SmartHomePixel-unsigned-1.0.8.ipa
-      - name: Upload simulator smoke evidence
-        if: ${{ !cancelled() && steps.sim_smoke.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-simulator-smoke-1.0.8
-          path: ${{ runner.temp }}/sim-smoke/*
-          if-no-files-found: ignore
-      - name: Upload logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs
-          path: |
-            ${{ runner.temp }}/godot-export.log
-            ${{ runner.temp }}/xcodebuild.log
-            ${{ runner.temp }}/xcodebuild-sim.log
-            ${{ runner.temp }}/phone-entry-check.log
-            ${{ runner.temp }}/sim-smoke/*
-            ${{ runner.temp }}/real-pc/*/harness.log
-          if-no-files-found: ignore
+          zip -qry SmartHomePixel-I1-batch1-unsigned.ipa Payload
+          unzip -tq SmartHomePixel-I1-batch1-unsigned.ipa
+          shasum -a 256 SmartHomePixel-I1-batch1-unsigned.ipa > SmartHomePixel-I1-batch1-unsigned.ipa.sha256
       - uses: actions/upload-artifact@v4
+        if: ${{ success() && !inputs.i1_diagnostic && !inputs.i1_curtain_only && steps.sim_smoke.outcome == 'success' && steps.i1_ui.outcome == 'success' }}
         with:
-          name: SmartHomePixel-unsigned-ipa-1.0.8
-          path: ${{ runner.temp }}/SmartHomePixel-unsigned-1.0.8.ipa
+          name: SmartHomePixel-I1-batch1-unsigned-ipa
+          path: |
+            ${{ runner.temp }}/SmartHomePixel-I1-batch1-unsigned.ipa
+            ${{ runner.temp }}/SmartHomePixel-I1-batch1-unsigned.ipa.sha256
           if-no-files-found: error

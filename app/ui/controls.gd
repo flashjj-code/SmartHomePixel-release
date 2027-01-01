@@ -254,6 +254,8 @@ func show_card():
 		card.queue_free()
 	var s = home.states[selected]
 	var locked = s.get("offline",false) or s.get("pending",false)
+	var read_only = desktop and home.connection and (not home.connection.writes_enabled or s.get("disconnected",false) or home.gateway.cloud.needs_login)
+	locked = locked or read_only
 	var kind = home.category(selected) if desktop else selected
 	var h = 88 if locked else (156 if kind=="ac" else 110)
 	var rect = rect_for(selected)
@@ -270,6 +272,11 @@ func show_card():
 	card = panel(self,area.position.x,area.position.y,244,h)
 	card.z_index = 3
 	label_at(card,home.device_name(selected) if desktop else NAMES[selected],12,12,160,24,15,"sub" if locked else "ink")
+	if desktop and home.connection:
+		var model = home.ws.find("device",selected).get("model","")
+		if model in CloudMiotTransport.APPLIANCES or model==CloudMiotTransport.SWITCH:
+			label_at(card,home.device_metric(selected,true),12,42,220,30,14,"sub")
+			return
 	if desktop and not locked:
 		var metric = home.device_metric(selected)
 		if metric=="未知" or (kind=="ac" and not s.has("temperature")) or (kind=="lamp" and not s.has("brightness")):
@@ -280,7 +287,9 @@ func show_card():
 	if kind!="curtain": toggle(card,192,12,on,change.bind("on",not on),locked)
 	if locked:
 		card.modulate.a = 0.92
-		label_at(card,"米家离线，暂时不能控制" if s.get("offline") else "先在电脑上确认位置，才能控制",12,44,220,28,13,"sub")
+		var reason = "米家离线，暂时不能控制" if s.get("offline") else "先在电脑上确认位置，才能控制"
+		if read_only: reason = "只读 · "+home.device_metric(selected)
+		label_at(card,reason,12,44,220,28,13,"sub")
 		return
 	var row = put(card,Control.new(),12,70,220,h-82)
 	if not on: row.modulate.a = 0.45

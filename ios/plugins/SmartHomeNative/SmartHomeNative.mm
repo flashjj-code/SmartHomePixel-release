@@ -315,32 +315,85 @@ public:
 	}
 };
 
+class MijiaControlBridge : public Object {
+	GDCLASS(MijiaControlBridge, Object);
+	SHMijiaControlBridge *bridge = nil;
+
+protected:
+	static void _bind_methods() {
+		ClassDB::bind_method(D_METHOD("show_control"), &MijiaControlBridge::show_control);
+		ClassDB::bind_method(D_METHOD("hide_control"), &MijiaControlBridge::hide_control);
+		ClassDB::bind_method(D_METHOD("take_capture_request"), &MijiaControlBridge::take_capture_request);
+		ClassDB::bind_method(D_METHOD("take_diagnostics_request"), &MijiaControlBridge::take_diagnostics_request);
+	}
+
+public:
+	~MijiaControlBridge() {
+		on_main(^{ [this->bridge shutdown]; this->bridge = nil; });
+	}
+
+	bool show_control() {
+		__block bool shown = false;
+		if (@available(iOS 16.0, *)) {
+			on_main(^{
+				if (!this->bridge) {
+					this->bridge = [SHMijiaControlBridge new];
+				}
+				shown = [this->bridge showControl];
+			});
+		}
+		return shown;
+	}
+
+	void hide_control() {
+		on_main(^{ [this->bridge hideControl]; });
+	}
+
+	bool take_capture_request() {
+		__block bool requested = false;
+		on_main(^{ requested = [this->bridge takeCaptureRequest]; });
+		return requested;
+	}
+
+	bool take_diagnostics_request() {
+		__block bool requested = false;
+		on_main(^{ requested = [this->bridge takeDiagnosticsRequest]; });
+		return requested;
+	}
+};
+
 static RoomPlanBridge *room_plan;
 static KeychainBridge *keychain;
 static BonjourBridge *bonjour;
 static QRScannerBridge *qr_scanner;
+static MijiaControlBridge *mijia;
 
 void init_smart_home_native() {
 	ClassDB::register_class<RoomPlanBridge>();
 	ClassDB::register_class<KeychainBridge>();
 	ClassDB::register_class<BonjourBridge>();
 	ClassDB::register_class<QRScannerBridge>();
+	ClassDB::register_class<MijiaControlBridge>();
 	room_plan = memnew(RoomPlanBridge);
 	keychain = memnew(KeychainBridge);
 	bonjour = memnew(BonjourBridge);
 	qr_scanner = memnew(QRScannerBridge);
+	mijia = memnew(MijiaControlBridge);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("RoomPlanBridge", room_plan));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("KeychainBridge", keychain));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("BonjourBridge", bonjour));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("QRScannerBridge", qr_scanner));
+	Engine::get_singleton()->add_singleton(Engine::Singleton("MijiaControlBridge", mijia));
 }
 
 void deinit_smart_home_native() {
+	Engine::get_singleton()->remove_singleton("MijiaControlBridge");
 	Engine::get_singleton()->remove_singleton("QRScannerBridge");
 	Engine::get_singleton()->remove_singleton("BonjourBridge");
 	Engine::get_singleton()->remove_singleton("KeychainBridge");
 	Engine::get_singleton()->remove_singleton("RoomPlanBridge");
 	memdelete(qr_scanner);
+	memdelete(mijia);
 	memdelete(bonjour);
 	memdelete(keychain);
 	memdelete(room_plan);

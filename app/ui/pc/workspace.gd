@@ -5,7 +5,11 @@ class WindowsFiles:
 		return OS.execute("python",["-S",ProjectSettings.globalize_path("res://tools/atomic_win.py"),
 			ProjectSettings.globalize_path(target),ProjectSettings.globalize_path(stage)]) == 0
 
-const keys = {"room":"room_id","device":"device_key","opening":"opening_id","fixture":"fixture_id","furniture":"furn_id"}
+const Geo = preload("map_geometry.gd")
+const Furniture = preload("furniture_geometry.gd")
+const ScanFurniture = preload("scan_furniture.gd")
+const RoomJoin = preload("room_join.gd")
+const keys = {"room":"room_id","device":"device_key","opening":"opening_id","fixture":"fixture_id","furniture":"furn_id","wall":"wall_id"}
 var root: String
 var directory: String
 var home: Dictionary
@@ -19,11 +23,14 @@ var busy := false
 var baker := RoomBaseBaker.new()
 var baked := {}
 var before_edit := {}
+var resize_blocked_by_furniture := false
 
-func _init(path,id):
+func _init(path,id,adapter_override: Object = null):
 	root = path
 	directory = path.path_join("published/homes").path_join(id)
-	var adapter = ClassDB.instantiate("WinPlatform") if ClassDB.class_exists("WinPlatform") else WindowsFiles.new()
+	var adapter = adapter_override
+	if adapter == null:
+		adapter = ClassDB.instantiate("WinPlatform") if ClassDB.class_exists("WinPlatform") else WindowsFiles.new()
 	store = DualSlotStore.new(path,adapter)
 	var loaded = store.load_home(id)
 	if loaded.ok:
@@ -49,6 +56,7 @@ func items(kind):
 	match kind:
 		"room": return rooms()
 		"opening": return home.floors[0].openings
+		"wall": return home.floors[0].get("walls",[])
 		"fixture": return home.light_fixtures
 		"device": return home.devices
 	return home.furniture
@@ -119,7 +127,20 @@ func patch(kind,id,value):
 	return {"entity_type":kind,"entity_id":id,"before":null if old.is_empty() else old.duplicate(true),"after":value}
 
 func edit(kind,id,value):
+	if kind=="furniture" and value is Dictionary:
+		value = ScanFurniture.manual_edit(find(kind,id),value)
 	var changes = [patch(kind,id,value)]
+	if kind=="opening":
+		var mate: Dictionary = Geo.door_pairs(items("opening"),Geo.walls_for(home.floors[0])).get(id,{})
+		if not mate.is_empty():
+			if value==null:
+				changes.append(patch(kind,mate.opening_id,null))
+			else:
+				var before = changes[0].before
+				var copy := mate.duplicate(true)
+				for field in ["width_cm","rotation_deg"]:
+					if value.has(field) and value[field]!=before.get(field): copy[field] = value[field]
+				if copy!=mate: changes.append(patch(kind,mate.opening_id,copy))
 	if kind=="fixture" and value==null:
 		for d in home.devices:
 			if id in d.bound_fixture_ids or d.get("fixture_id")==id:
@@ -132,7 +153,7 @@ func edit(kind,id,value):
 func commit(changes):
 	if blocked(): return false
 	var result = stack._apply_entity_patches(home,changes,false,{},{},false,false)
-	if result.skipped: return false
+	if result.skipped or not SchemaValidator.validate_home(snapshot(result.state)).ok: return false
 	stack.record({"entity_patches":changes.duplicate(true)})
 	home = result.state
 	return dirty(changes)
@@ -158,34 +179,169 @@ func history(redo):
 	home = result.state
 	return dirty((stack.past if redo else stack.future).back().entity_patches)
 
+func furniture_destination(item: Dictionary, pos: Vector2) -> Dictionary:
+	var room: Dictionary = find("room",item.room_id)
+	var walls := Geo.walls_for(home.floors[0])
+	if not inside(item.room_id,Geo.cm(pos)):
+		for other in rooms():
+			if inside(other.room_id,Geo.cm(pos)):
+				var destination := Furniture.place(item,pos,other,walls)
+				if not destination.is_empty(): return destination
+	return Furniture.place(item,pos,room,walls)
+
+func migrate_furniture() -> bool:
+	var changes := []
+	var walls := Geo.walls_for(home.floors[0])
+	for item in items("furniture"):
+		if item.has("scan_measurement"):
+			var mapped := ScanFurniture.mapped(item)
+			if mapped!=item: changes.append(patch("furniture",item.furn_id,mapped))
+			continue
+		if item.has("size_cm") and Furniture.TYPES.has(item.get("type")): continue
+		var spec := Furniture.typed(item)
+		var fitted := Furniture.place(spec,Geo.position(spec),find("room",item.room_id),walls,false)
+		if not fitted.is_empty(): changes.append(patch("furniture",item.furn_id,fitted))
+	return commit(changes) if not changes.is_empty() else false
+
+func repair_room_joins() -> String:
+	if blocked() or home.undo_stack.get(RoomJoin.CHECKED,false): return ""
+	var repair := RoomJoin.plan(home.floors[0])
+	var changes := []
+	for kind in ["room","wall","opening","furniture","device","fixture"]:
+		for item in items(kind):
+			var shift: Vector2 = repair.shifts.get(item.get("room_id",""),Vector2.ZERO)
+			if shift==Vector2.ZERO or item.get("pending",false): continue
+			var moved := RoomJoin.translate(kind,item,shift)
+			if moved!=item: changes.append(patch(kind,item[keys[kind]],moved))
+	home.undo_stack[RoomJoin.CHECKED] = true
+	var saved: bool = save() if changes.is_empty() else commit(changes)
+	if not saved and not failed:
+		home.undo_stack.erase(RoomJoin.CHECKED)
+		return "房间未贴合"
+	if saved:
+		before_edit.undo_stack[RoomJoin.CHECKED] = true
+	return repair.notice
+
+func resize_furniture(id: String, field: String, requested: int) -> bool:
+	var item: Dictionary = find("furniture",id)
+	if item.is_empty(): return false
+	var spec := Furniture.typed(item).duplicate(true)
+	spec.size_cm[field] = Furniture.size_axis(requested)
+	var room: Dictionary = find("room",item.room_id)
+	var next := Furniture.resize_on_walls(item,spec,room,Geo.walls_for(home.floors[0]))
+	return not next.is_empty() and next!=item and edit("furniture",id,next)
+
 func move(kind,id,pos):
 	var obj = find(kind,id).duplicate(true)
 	if obj.is_empty(): return false
+	if kind=="furniture" and obj.has("size_cm"):
+		var next := furniture_destination(obj,Geo.xy(pos))
+		return not next.is_empty() and next!=obj and edit(kind,id,next)
+	if kind=="opening" and (Geo.is_door(obj) or obj.get("kind")=="window"):
+		var hit := opening_destination(obj,Geo.xy(pos))
+		if hit.is_empty(): return false
+		obj.position_cm = Geo.cm(hit.point)
+		if hit.has("mate_id"):
+			var mate: Dictionary = find(kind,hit.mate_id).merged({"position_cm":Geo.cm(hit.mate_point)},true)
+			return commit([patch(kind,id,obj),patch(kind,hit.mate_id,mate)])
+		var room_id: String = hit.wall.room_id
+		if Geo.is_door(obj) and room_id!=obj.room_id:
+			var target: String = obj.get("target_room_id","")
+			for other in obj.get("connects_room_ids",[]):
+				if target=="" and other!=obj.room_id: target = other
+			if target==room_id: target = obj.room_id
+			obj.target_room_id = target
+			if target!="": obj.erase("leads_outside")
+			obj.connects_room_ids = [room_id,target] if target!="" else ([] if obj.get("leads_outside",false) else [room_id])
+		obj.room_id = room_id
+		return edit(kind,id,obj)
 	obj.position_cm = [snappedi(pos[0],5),snappedi(pos[1],5)]
-	var door = kind=="opening" and obj.get("kind",obj.get("type",""))=="door"
 	if inside(obj.room_id,obj.position_cm): return edit(kind,id,obj)
-	if door and inside(obj.room_id,obj.position_cm,15): return edit(kind,id,obj)
 	for room in rooms():
 		if inside(room.room_id,obj.position_cm):
-			if door:
-				var target = obj.get("target_room_id","")
-				for other in obj.get("connects_room_ids",[]):
-					if target=="" and other!=obj.room_id: target = other
-				if target==room.room_id: target = obj.room_id
-				obj.target_room_id = target
-				obj.connects_room_ids = [room.room_id,target] if target!="" else [room.room_id]
 			obj.room_id = room.room_id
 			return edit(kind,id,obj)
 	if inside(obj.room_id,obj.position_cm,15): return edit(kind,id,obj)
 	return false
 
+func opening_destination(opening: Dictionary, pos: Vector2) -> Dictionary:
+	var walls := Geo.walls_for(home.floors[0])
+	var own := Geo.nearest(walls,pos,opening.room_id,INF)
+	var mate: Dictionary = Geo.door_pairs(items("opening"),walls).get(opening.opening_id,{})
+	if not mate.is_empty(): return paired_destination(walls,opening,mate,pos)
+	var hit := own
+	var nearest := Geo.nearest(walls,pos,"",INF)
+	if own.is_empty() or (not nearest.is_empty() and pos.distance_to(nearest.point)+0.01<pos.distance_to(own.point)):
+		hit = nearest
+	if hit.is_empty(): return {}
+	hit.point = Geo.fit_center(hit,opening.get("width_cm",90))
+	return hit
+
+func paired_destination(walls: Array, opening: Dictionary, mate: Dictionary, pos: Vector2) -> Dictionary:
+	var best := {}
+	var distance := INF
+	for wall in walls:
+		if wall.room_id!=opening.room_id: continue
+		var length: float = wall.a.distance_to(wall.b)
+		var half := minf(opening.get("width_cm",90),length)*0.5
+		for other in walls:
+			if other.room_id!=mate.room_id or not Geo.opposite_wall(wall,other,Geo.PAIR_CM): continue
+			var other_length: float = other.a.distance_to(other.b)
+			var other_half := minf(mate.get("width_cm",90),other_length)*0.5
+			var a: float = (other.a+other.axis*other_half-wall.a).dot(wall.axis)
+			var b: float = (other.b-other.axis*other_half-wall.a).dot(wall.axis)
+			var first := maxf(half,minf(a,b))
+			var last := minf(length-half,maxf(a,b))
+			if first>last: continue
+			var along: float = (pos-wall.a).dot(wall.axis)
+			var point: Vector2 = wall.a+wall.axis*clampf(along,first,last)
+			var mate_point := Geometry2D.get_closest_point_to_segment(point,other.a,other.b)
+			var gap := point.distance_squared_to(pos)
+			if gap>=distance or point.distance_to(mate_point)>Geo.PAIR_CM+0.001: continue
+			best = {"wall":wall,"point":point,"mate_id":mate.opening_id,"mate_point":mate_point}
+			distance = gap
+	return best
+
+const MIN_OPENING_WIDTH_CM := 40
+
+func opening_width_limit(id: String) -> int:
+	var opening: Dictionary = find("opening",id)
+	if opening.is_empty(): return 0
+	var walls := Geo.walls_for(home.floors[0])
+	var mate: Dictionary = Geo.door_pairs(items("opening"),walls).get(id,{})
+	var limit := INF
+	for record in [opening,mate]:
+		if record.is_empty(): continue
+		var hit := Geo.nearest(walls,Geo.position(record),record.get("room_id",""),INF)
+		if hit.is_empty(): return 0
+		limit = minf(limit,hit.wall.a.distance_to(hit.wall.b))
+	return floori(limit)
+
+func resize_opening(id: String, width: int) -> bool:
+	var opening: Dictionary = find("opening",id).duplicate(true)
+	if opening.is_empty() or width<MIN_OPENING_WIDTH_CM or width>opening_width_limit(id): return false
+	var mate: Dictionary = Geo.door_pairs(items("opening"),Geo.walls_for(home.floors[0])).get(id,{})
+	if opening.get("width_cm",90)==width and (mate.is_empty() or mate.get("width_cm",90)==width): return false
+	opening.width_cm = width
+	var changes := [patch("opening",id,opening)]
+	if not mate.is_empty():
+		changes.append(patch("opening",mate.opening_id,mate.merged({"width_cm":width},true)))
+	return commit(changes)
+
 func rotate(kind,id):
 	var obj = find(kind,id).duplicate(true)
+	if obj.is_empty(): return false
 	obj.rotation_deg = (int(obj.get("rotation_deg",0))+90)%360
+	if kind=="furniture":
+		obj = Furniture.place(Furniture.typed(obj),Geo.position(obj),find("room",obj.room_id),
+			Geo.walls_for(home.floors[0]),false)
+		if obj.is_empty(): return false
 	return edit(kind,id,obj)
 
 func resize(edge,value,index=0):
-	var room = rooms()[index].duplicate(true)
+	resize_blocked_by_furniture = false
+	var before: Dictionary = rooms()[index]
+	var room := before.duplicate(true)
 	var axis = 0 if edge in [0,1] else 1
 	var coords = room.polygon_cm.map(func(p): return p[axis])
 	var high = edge in [1,2]
@@ -194,7 +350,71 @@ func resize(edge,value,index=0):
 	if (high and next-coords.min()<60) or (not high and coords.max()-next<60): return false
 	for p in room.polygon_cm:
 		if p[axis]==old: p[axis]=next
-	return edit("room",room.room_id,room)
+	var changes := [patch("room",room.room_id,room)]
+	if next!=old:
+		var walls := Geo.walls_for({"rooms":[before],"walls":items("wall")})
+		var remnant := clip_inside_walls(room,changes)
+		for item in items("furniture"):
+			if item.room_id!=room.room_id or not item.has("size_cm"): continue
+			var fitted := Furniture.place(item,Geo.position(item),room,[],false)
+			if fitted.is_empty():
+				resize_blocked_by_furniture = true
+				return false
+			if fitted!=item: changes.append(patch("furniture",item.furn_id,fitted))
+		for opening in items("opening"):
+			if opening.room_id!=room.room_id: continue
+			var position := Geo.position(opening)
+			var hit := Geo.nearest(walls,position,room.room_id)
+			if hit.is_empty(): continue
+			if hit.wall.get("interior",false):
+				var wall_id: String = hit.wall.wall_id
+				if not remnant.has(wall_id): continue
+				var rest: Array = remnant[wall_id]
+				if rest.is_empty():
+					changes.append(patch("opening",opening.opening_id,null))
+					continue
+				var destination := Geo.nearest(rest,position,room.room_id,INF)
+				if not destination.is_empty():
+					var width := minf(opening.get("width_cm",90),destination.wall.a.distance_to(destination.wall.b))
+					var fitted := Geo.fit_center(destination,width)
+					var moved: Dictionary = opening.merged({"position_cm":Geo.cm(fitted),"width_cm":floori(width)},true)
+					if moved!=opening: changes.append(patch("opening",opening.opening_id,moved))
+				continue
+			var a: Vector2 = hit.wall.a
+			var b: Vector2 = hit.wall.b
+			var old_a := a
+			var old_b := b
+			if a[axis]==old: a[axis] = next
+			if b[axis]==old: b[axis] = next
+			if a==b: continue
+			# An unchanged or extended segment still contains the original opening.
+			if Geometry2D.get_closest_point_to_segment(old_a,a,b).is_equal_approx(old_a) and (
+				Geometry2D.get_closest_point_to_segment(old_b,a,b).is_equal_approx(old_b)):
+				continue
+			var wall := {"a":a,"b":b,"axis":(b-a).normalized()}
+			var destination := {"wall":wall,"point":Geometry2D.get_closest_point_to_segment(position,a,b)}
+			var new_position := Geo.cm(Geo.fit_center(destination,opening.get("width_cm",90)))
+			if Geo.xy(new_position)!=position:
+				changes.append(patch("opening",opening.opening_id,opening.merged({"position_cm":new_position},true)))
+	return commit(changes)
+
+func clip_inside_walls(room: Dictionary, changes: Array) -> Dictionary:
+	var result := {}
+	for wall in items("wall"):
+		if wall.room_id!=room.room_id or wall.get("role")!="interior": continue
+		var a := Geo.xy(wall.start_cm)
+		var b := Geo.xy(wall.end_cm)
+		var spans := Geo.clip_segment(a,b,room.polygon_cm)
+		if spans==[[a,b]]: continue
+		result[wall.wall_id] = []
+		if spans.is_empty(): changes.append(patch("wall",wall.wall_id,null))
+		for i in spans.size():
+			var span: Array = spans[i]
+			var id: String = wall.wall_id if i==0 else Crypto.new().generate_random_bytes(8).hex_encode()
+			var copy: Dictionary = wall.merged({"wall_id":id,"start_cm":Geo.cm(span[0]),"end_cm":Geo.cm(span[1])},true)
+			changes.append(patch("wall",id,copy))
+			result[wall.wall_id].append({"a":span[0],"b":span[1],"axis":(span[1]-span[0]).normalized(),"room_id":room.room_id})
+	return result
 
 func inside(room,pos,tolerance=0):
 	var r = find("room",room)
@@ -239,7 +459,9 @@ func reconcile(inventory):
 		if room=="": room = d.get("room_id","")
 		if not d.has("position_cm"): d.position_cm = [0,0]
 		convert_positions(d,false)
-		if live(): prior.erase("model")
+		if live():
+			prior.erase("model")
+			prior.erase("properties")
 		d.merge(prior,true)
 		if d.get("unassigned",false) and prior and inside(prior.room_id,prior.position_cm,15):
 			room = prior.room_id
@@ -264,23 +486,19 @@ func place(id,room,pos):
 	return save()
 
 func bake(ids):
-	var furniture = []
-	for f in home.furniture:
-		var p = f.position_cm
-		var x = p[0]
-		var y = p[1]
-		var shape = CoordTransform.polygon_cm_to_world([[x-30,y],[x,y-25],[x+30,y],[x,y+25]])
-		furniture.append({"room_id":f.room_id,"polygon":shape,"day_base":Color("af7547"),"night_base":Color("372e39")})
 	var tiles = {"day_base":[Color("c2976e"),Color("d0a77c")],"night_base":[Color("384668"),Color("3b496b")]}
-	for result in await baker.rebake_dirty(rooms(),ids,tiles,furniture):
+	for result in await baker.rebake_dirty(rooms(),ids,tiles):
 		if result.get("rejected",false): return false
 		baked[result.room_id] = result
 	return true
 
 func publish():
+	if not SchemaValidator.validate_home(snapshot(home)).ok: return false
 	if busy or failed or not pending().is_empty(): return false
 	if home.undo_stack.get("publishing",false): return complete_stage()
-	if not home.has_unpublished_user_edits and not home.undo_stack.get("system_dirty",false): return true
+	var needs_legacy_republish: bool = home.map_version>0 and not vector_furniture(home.map_version)
+	if not home.has_unpublished_user_edits and not home.undo_stack.get("system_dirty",false) and not needs_legacy_republish:
+		return true
 	busy = true
 	var ok = await stage()
 	busy = false
@@ -293,13 +511,22 @@ func write(path,data):
 	f.flush()
 	return f.get_error()==OK
 
+func vector_furniture(version: int) -> bool:
+	var path := directory.path_join("v%d/house.json"%version)
+	if not FileAccess.file_exists(path): return false
+	var house = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return house is Dictionary and house.get("vector_furniture",false)
+
 func stage():
+	if not SchemaValidator.validate_home(snapshot(home)).ok: return false
 	var version = int(home.map_version)+1
 	var path = directory.path_join("v%d.tmp"%version)
 	if DirAccess.dir_exists_absolute(path.trim_suffix(".tmp")): return false
 	if DirAccess.dir_exists_absolute(path): LanSyncServer._remove_tree(path)
 	if DirAccess.make_dir_recursive_absolute(path)!=OK: return false
 	var dirty_ids = home.undo_stack.get("dirty",{}).keys()
+	if not vector_furniture(home.map_version):
+		dirty_ids = rooms().map(func(room): return room.room_id)
 	for room in rooms():
 		if not room.room_id.is_valid_filename(): return false
 		if not baked.has(room.room_id) and not room.room_id in dirty_ids:
@@ -317,6 +544,7 @@ func stage():
 	draft.map_version = version
 	draft.has_unpublished_user_edits = false
 	var files = MapPackageSchema.to_snapshot(snapshot(draft))
+	files["house.json"].vector_furniture = true
 	for file in ["house.json","devices.json","furniture.json","light_fixtures.json"]:
 		if not write(path.path_join(file),files[file]): return false
 	var manifest = MapManifest.create(path,MapManifest._files(path))
@@ -330,6 +558,7 @@ func stage():
 	return complete_stage()
 
 func complete_stage():
+	if not SchemaValidator.validate_home(snapshot(home)).ok: return false
 	var final = directory.path_join("v%d"%home.map_version)
 	var source = final if DirAccess.dir_exists_absolute(final) else final+".tmp"
 	if not FileAccess.file_exists(source+"/manifest.json"): return false
@@ -354,6 +583,15 @@ func discard_edits():
 
 func live():
 	return home.undo_stack.get("mijia",false)
+
+static func normalized_properties(properties):
+	if not properties is Dictionary: return {}
+	var result = properties.duplicate(true)
+	for spec in result.values():
+		if not spec is Dictionary: continue
+		for field in ["siid","piid"]:
+			if spec.has(field): spec[field] = MiHomeGateway.response_code(spec[field])
+	return result
 
 func import_catalog(entry):
 	if busy or failed: return false
@@ -383,9 +621,10 @@ func import_catalog(entry):
 		var device = SmartHomeEntities.device_binding(row.did,home.home_id,row.room_id)
 		device.name = row.name
 		device.model = row.model
+		device.properties = CloudMiotTransport.properties(row.model)
 		device.mijia_room_id = row.room_id
 		var old = find("device",device.device_key)
-		if not old or old.name!=device.name or old.model!=device.model or old.mijia_room_id!=row.room_id:
+		if not old or old.name!=device.name or old.model!=device.model or normalized_properties(old.get("properties",{}))!=device.properties or old.mijia_room_id!=row.room_id:
 			changed = true
 		inventory.append(device)
 	if not changed: return true

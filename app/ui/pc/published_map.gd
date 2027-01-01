@@ -1,8 +1,10 @@
-extends Control
+extends "map_camera_view.gd"
 
+const Art = preload("map_art.gd")
+const Geo = preload("map_geometry.gd")
+const ScanFurniture = preload("scan_furniture.gd")
 const Fx = preload("res://render/anim/device_fx_manager.gd")
 const Lighting = preload("res://render/shaders/room_lighting.gdshader")
-var pc
 var data = {}
 var bases = {}
 var fixtures = {}
@@ -15,9 +17,11 @@ var previous_camera = Transform2D.IDENTITY
 var previous_size = Vector2i.ZERO
 var levels = {}
 var lights_dirty = true
+var vector_furniture := false
 
 func setup(owner_pc):
 	pc = owner_pc
+	clip_contents = true
 	add_child(world)
 	add_child(masks)
 	var ws = pc.ws
@@ -30,23 +34,20 @@ func setup(owner_pc):
 		pc.ui.notice("地图文件校验失败")
 		return
 	var rooms = data.floors[0].rooms
-	var bounds = Rect2()
 	var areas = {}
 	for r in rooms:
 		var poly = CoordTransform.polygon_cm_to_world(r.polygon_cm)
 		var area = Rect2(poly[0],Vector2.ZERO)
 		for p in poly: area = area.expand(p)
 		for f in data.furniture:
-			if f.room_id!=r.room_id: continue
-			var x = f.position_cm[0]
-			var y = f.position_cm[1]
+			if vector_furniture or f.room_id!=r.room_id: continue
+			var position := Geo.position(f)
+			var x := position.x
+			var y := position.y
 			for p in CoordTransform.polygon_cm_to_world([[x-30,y],[x,y-25],[x+30,y],[x,y+25]]):
 				area = area.expand(p)
-		bounds = area if areas.is_empty() else bounds.merge(area)
 		areas[r.room_id] = area
 	if areas.is_empty(): return
-	world.scale = Vector2.ONE*minf((size.x-90)/bounds.size.x,(size.y-130)/bounds.size.y)
-	world.position = size/2-bounds.get_center()*world.scale+Vector2(0,18)
 	illumination.shader = Lighting
 	update_camera()
 	illumination.set_shader_parameter("room_mask_tex",masks.room_id_subviewport.get_texture())
@@ -69,12 +70,12 @@ func setup(owner_pc):
 		sprite.material = illumination
 		world.add_child(sprite)
 		bases[r.room_id] = sprite
-		draw_structure(r)
-		var center = world.transform*area.get_center()
-		var label = pc.ui.label_at(self,r.name,center.x-56,center.y+56,112,28,15,"contrast")
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.add_theme_stylebox_override("normal",pc.ui.wood.box("accent",4,1))
-		label.mouse_filter = MOUSE_FILTER_IGNORE
+	var structure := Node2D.new()
+	world.add_child(structure)
+	structure.draw.connect(func():
+		var rows := Art.furniture_rows(structure,data.furniture,project_vector,0.5,pc.night,
+			pc.ui.wood.tone("accent")) if vector_furniture else []
+		Art.draw_structure(structure,data.floors[0],project_vector,0.5,pc.night,rows))
 	for spec in data.light_fixtures:
 		var fixture = LightFixtureNode.new()
 		world.add_child(fixture)
@@ -92,14 +93,43 @@ func setup(owner_pc):
 		draw_appliance(pc.category(id),fx.position)
 		fx.bounds = Rect2(fx.position-Vector2(32,32),Vector2(64,64))
 		effects[id] = fx
-		var spot = world.transform*fx.position
-		var chip = pc.ui.button(self,"",spot.x-34,spot.y-46,68,30,pc.choose.bind("device",id),"surface",13)
-		chip.tooltip_text = d.name
-		chips[id] = chip
-		var hit = pc.ui.put(self,Button.new(),spot.x-20,spot.y-16,40,40)
-		hit.flat = true
-		hit.pressed.connect(pc.choose.bind("device",id))
+		chips[id] = {"text":""}
+	configure_camera(2)
 	update_devices()
+
+func map_rooms() -> Array:
+	return data.floors[0].rooms if not data.is_empty() else []
+
+func camera_changed():
+	world.scale = Vector2.ONE*ratio*2.0
+	world.position = origin
+	update_camera()
+
+func label_entities() -> Array:
+	var items := []
+	for d in data.devices:
+		var id: String = d.device_key
+		items.append({"kind":"device","id":id,"room_id":d.room_id,"name":d.name,
+			"point":project_cm(d.position_cm),"category":pc.category(id),"metric":chips[id].text,
+			"on":pc.states.get(id,{}).get("on",false) and not pc.states.get(id,{}).get("offline",false)})
+	var floor_data: Dictionary = data.floors[0]
+	var layout := Art.opening_layout(floor_data)
+	for row in layout.openings:
+		items.append({"kind":"opening","id":row.opening.opening_id,"name":row.opening.get("name","门"),
+			"point":project_structure_cm(row.center),
+			"regions":Art.opening_hit_regions(row,project_structure_cm,ratio),
+			"hit_size":(plane(row.b-row.a)*ratio).abs()+Vector2(12,12)})
+	for item in data.furniture:
+		var position := Geo.position(item)
+		items.append({"kind":"furniture","id":item.furn_id,"name":item.get("name","家具"),
+			"point":project_structure_cm(position),"hit_size":Vector2.ZERO if vector_furniture else Vector2(60,40)*ratio,
+			"regions":Art.furniture_hit_regions(item,project_structure_cm,ratio) if vector_furniture else []})
+	return items
+
+func begin_primary(at: Vector2, hit: Dictionary) -> bool:
+	if hit.get("kind")!="device" or not super.begin_primary(at,hit): return false
+	labels.relayout()
+	return true
 
 func load_map(folder,version):
 	var path = folder.path_join("manifest.json")
@@ -111,30 +141,21 @@ func load_map(folder,version):
 		var file = folder.path_join(filename)
 		if not FileAccess.file_exists(file): return false
 		files[filename] = JSON.parse_string(FileAccess.get_file_as_string(file))
+	vector_furniture = files["house.json"].get("vector_furniture",false)
 	data = MapPackageSchema.from_snapshot(files)
 	if data.home_id!=pc.ws.home.home_id or data.map_version!=version: return false
 	pc.ws.convert_positions(data,false)
+	data.furniture = data.furniture.map(ScanFurniture.mapped)
 	return true
 
 func project(pos):
 	return CoordTransform.cm_to_world_px(int(pos[0]),int(pos[1]),0)
 
-func draw_structure(r):
-	var poly = CoordTransform.polygon_cm_to_world(r.polygon_cm)
-	var trim = Color("58402d") if not pc.night else Color("192340")
-	for i in poly.size():
-		var a = poly[i-1]
-		var b = poly[i]
-		var line = Line2D.new()
-		line.points = PackedVector2Array([a,b])
-		line.width = 3
-		line.default_color = trim
-		line.z_index = 1
-		world.add_child(line)
-		if b.x>a.x:
-			var up = Vector2(0,-22)
-			var wall = RoomBaseBaker.shape(world,[a,b,b+up,a+up],Color("e6bc87") if not pc.night else Color("485a80"))
-			wall.z_index = -1
+func project_vector(pos: Vector2) -> Vector2:
+	return plane(pos)*0.5
+
+func project_structure_cm(pos: Vector2) -> Vector2:
+	return origin+plane(pos)*ratio
 
 func draw_appliance(kind,at):
 	var body = Node2D.new()
@@ -174,14 +195,14 @@ func update_camera():
 	illumination.set_shader_parameter("zoom",transform_px.x.length())
 
 func update_devices():
-	if data.is_empty(): return
+	if data.is_empty() or not is_instance_valid(labels): return
 	levels.clear()
 	for d in data.devices:
 		var id = d.device_key
 		var state = pc.state_for(d)
 		var kind = pc.category(id)
 		chips[id].text = pc.device_metric(id)
-		effects[id].visible = chips[id].text not in ["未知","离线"]
+		effects[id].visible = chips[id].text not in ["未知","状态未知","离线"] and d.get("model","") not in CloudMiotTransport.APPLIANCES
 		if not effects[id].visible: continue
 		effects[id].reduced = pc.reduced
 		effects[id].configure(kind,state.merged({"night":pc.night},true))
@@ -190,6 +211,7 @@ func update_devices():
 	for id in fixtures:
 		fixtures[id].set_light(levels.get(id,0)>0,pc.reduced)
 	mark_lights_dirty()
+	labels.relayout()
 
 func mark_lights_dirty():
 	lights_dirty = true
@@ -236,6 +258,3 @@ func _process(delta):
 	if lights_dirty: bind_lights()
 	var visible_area = world.transform.affine_inverse()*Rect2(Vector2.ZERO,size)
 	for fx in effects.values(): fx.advance(delta,visible_area)
-
-func _gui_input(event):
-	if event is InputEventMouseButton and event.pressed: pc.ui.select("")
