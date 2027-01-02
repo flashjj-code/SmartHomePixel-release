@@ -174,10 +174,24 @@ def stage_order(records, source, errors):
             if plan and final and final["uptimeMs"] < plan["uptimeMs"]:
                 errors.append("runner-time-window")
         else:
-            for name in ("preview-first", "editing-admitted", "editing-blocked", "editing-ended", "commit", "consume", "ax"):
+            for name in ("editing-blocked", "editing-ended", "commit", "consume", "ax"):
                 if events.count(name) > 1:
                     errors.append("app-duplicate-stage")
+            repeated = [name for name in ("preview-first", "editing-admitted") if events.count(name) > 1]
+            commit_index = events.index("commit") if "commit" in events else -1
+            reentry = [i for i, r in enumerate(items) if commit_index >= 0 and r["event"] in {"preview-first", "editing-admitted"} and i > commit_index]
+            if repeated or reentry:
+                cancel = [i for i, r in enumerate(items) if r["event"] == "cancel" and r.get("reason") == "revision"]
+                if (any(events.count(name) > 2 for name in repeated) or commit_index < 0 or events.count("touch-began") != 1 or
+                    any(events.count(name) > 1 for name in ("editing-ended", "commit", "consume")) or not reentry or
+                    len(cancel) != 1 or events.count("cancel") != 1 or cancel[0] <= max(reentry) or
+                    any(not (events.index(name) < commit_index < len(events) - 1 - events[::-1].index(name)) for name in repeated)):
+                    errors.append("app-duplicate-stage")
             positions = {name: events.index(name) for name in set(events)}
+            action_events = {"editing-admitted", "editing-blocked", "preview-first", "editing-ended", "commit", "consume"}
+            if any(event in positions for event in action_events):
+                if "touch-began" not in positions or any(positions[event] < positions["touch-began"] for event in action_events if event in positions):
+                    errors.append("app-action-unanchored")
             causal = (("editing-admitted", "editing-ended"), ("editing-blocked", "editing-ended"),
                       ("editing-ended", "commit"), ("commit", "consume"), ("consume", "ax"),
                       ("touch-began", "consume"))
@@ -221,6 +235,26 @@ def public_summary(app, runner, output, success=False):
     observer_mounted = any(r["event"] == "touch-observer-armed" for r in app)
     stage_order(app, "app", errors)
     stage_order(runner, "runner", errors)
+    first_consumes = [r for r in app if r["attempt"] == 1 and r["event"] == "consume" and r.get("count") == 1]
+    second_actions = [r for r in app if r["attempt"] == 2 and r["event"] in {"touch-began", "editing-admitted", "editing-blocked", "preview-first"}]
+    if second_actions and (len(first_consumes) != 1 or any(first_consumes[0]["sequence"] >= r["sequence"] for r in second_actions)):
+        errors.append("app-attempt-order")
+    first_commits = [r for r in app if r["attempt"] == 1 and r["event"] == "commit"]
+    if len(first_commits) == 1:
+        start = first_commits[0]["sequence"]
+        reentry = [r for r in app if r["attempt"] == 1 and r["event"] in {"editing-admitted", "preview-first"} and r["sequence"] > start]
+        convergence = [r for r in app if reentry and r["attempt"] == 1 and r["event"] == "cancel" and r.get("reason") == "revision" and r["sequence"] > start]
+        second_drag = [r for r in app if r["attempt"] == 2 and r["event"] in {"touch-began", "touch-moved", "touch-ended", "touch-cancelled", "editing-admitted", "editing-blocked", "preview-first", "editing-ended", "commit", "consume"}]
+        second_commits = [r for r in app if r["attempt"] == 2 and r["event"] == "commit"]
+        second_reentry = [r for r in app if second_commits and r["attempt"] == 2 and r["event"] in {"editing-admitted", "preview-first"} and r["sequence"] > second_commits[0]["sequence"]]
+        second_convergence = [r for r in app if second_reentry and r["attempt"] == 2 and r["event"] == "cancel" and r.get("reason") == "revision" and r["sequence"] > second_commits[0]["sequence"]]
+        terminals = [r for r in app if r["attempt"] in {1, 2} and r["event"] in {"consume", "ax"} and r["sequence"] > start]
+        anchors = first_consumes + second_actions + reentry + convergence + second_drag + second_convergence + terminals
+        if anchors:
+            end = max(r["sequence"] for r in anchors)
+            window = [r["sequence"] for r in app if start <= r["sequence"] <= end]
+            if any(b != a + 1 for a, b in zip(window, window[1:])):
+                errors.append("app-sequence-gap")
     if success:
         expected = [(attempt, event) for attempt in (1, 2) for event in
                     ("runner-begin", "runner-plan", "runner-wait", "runner-final")]
@@ -241,7 +275,7 @@ def public_summary(app, runner, output, success=False):
                 errors.append("successful-attempt-consumption-missing")
             app_events = [r["event"] for r in app if r["attempt"] == attempt]
             if any(app_events.count(event) != 1 for event in
-                   ("touch-began", "touch-ended", "editing-admitted", "editing-ended", "commit", "consume")):
+                   ("touch-began", "touch-ended", "editing-ended", "commit", "consume")) or "editing-admitted" not in app_events:
                 errors.append("successful-app-stages")
         consumes = [r["attempt"] for r in app if r["event"] == "consume"]
         if consumes != [1, 2]:

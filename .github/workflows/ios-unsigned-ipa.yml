@@ -663,7 +663,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 900 \
             -maximum-test-execution-time-allowance 900 \
-            "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" | python3 ./curtain_console_filter.py || status=$?
+            "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/i1-ui/xcode-test.log" | python3 ./curtain_console_filter.py >&3 || status=$?
           collect_timeline
           report_status="${curtain_status:-0}"
           if [ -d "$result" ]; then

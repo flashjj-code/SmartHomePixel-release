@@ -8,6 +8,10 @@ final class MijiaUITests: XCTestCase {
     @MainActor private var collecting = false
     @MainActor private var issueNumber = 0
     @MainActor private var moreQuery = 0
+    @MainActor private var curtainPhaseName = ""
+    @MainActor private var curtainPhaseAttempt = 0
+    @MainActor private var curtainPhaseOrientation = "portrait"
+    @MainActor private var curtainFirstFailure = false
 
     // The assertion itself reports the original file/line and captures the failure.
     // Only prerequisites for the next action stop a scenario.
@@ -165,6 +169,10 @@ final class MijiaUITests: XCTestCase {
 
     @MainActor private func captureFailure() {
         guard !collecting else { return }
+        if caseName == "testOwnerCurtainDragAcrossOrientations", !curtainPhaseName.isEmpty, !curtainFirstFailure {
+            curtainFirstFailure = true
+            curtainPhase(curtainPhaseName, state:"failed")
+        }
         issueNumber += 1
         guard let app = target else { return }
         collecting = true
@@ -964,6 +972,7 @@ final class MijiaUITests: XCTestCase {
         let slider: CGRect
         let left: CGPoint
         let right: CGPoint
+        let leftCoordinate: XCUICoordinate
 
         func agrees(with other: Self) -> Bool {
             func near(_ a: CGPoint, _ b: CGPoint) -> Bool {
@@ -978,23 +987,97 @@ final class MijiaUITests: XCTestCase {
         }
     }
 
+    @MainActor private func curtainPhase(_ phase: String, state: String = "begin", frame: CGRect? = nil) {
+        guard caseName == "testOwnerCurtainDragAcrossOrientations", (1...2).contains(curtainPhaseAttempt) else { return }
+        if state == "begin" { curtainPhaseName = phase }
+        var row: [String:Any] = ["phase":phase, "state":state, "attempt":curtainPhaseAttempt,
+                                 "orientation":curtainPhaseOrientation]
+        if let frame, frame.width.isFinite, frame.height.isFinite,
+           frame.width >= 0, frame.height >= 0, frame.width < 10_000, frame.height < 10_000 {
+            row["width"] = Int(frame.width.rounded())
+            row["height"] = Int(frame.height.rounded())
+            row["observed"] = frame.width > frame.height ? "landscape" : frame.height > frame.width ? "portrait" : "square"
+            row["basis"] = "app-frame"
+        }
+        if let data = try? JSONSerialization.data(withJSONObject:row,options:[.sortedKeys]) {
+            print("I1_CURTAIN_PHASE " + String(decoding:data,as:UTF8.self))
+        }
+    }
+
+    @MainActor private func curtainSnapshot(_ slider: XCUIElement, app: XCUIApplication, window: CGRect) throws -> CurtainGeometry? {
+        let frame = slider.frame
+        let origin = app.coordinate(withNormalizedOffset:.zero).screenPoint
+        let appRight = app.coordinate(withNormalizedOffset:CGVector(dx:1,dy:0)).screenPoint
+        let appBottom = app.coordinate(withNormalizedOffset:CGVector(dx:0,dy:1)).screenPoint
+        let leftCoordinate = slider.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0.5))
+        let left = leftCoordinate.screenPoint
+        let right = slider.coordinate(withNormalizedOffset:CGVector(dx:1,dy:0.5)).screenPoint
+        let top = slider.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0)).screenPoint
+        let bottom = slider.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:1)).screenPoint
+        let values = [window.minX,window.minY,window.width,window.height,frame.minX,frame.minY,frame.width,frame.height,
+                      origin.x,origin.y,appRight.x,appRight.y,appBottom.x,appBottom.y,left.x,left.y,right.x,right.y,top.x,top.y,bottom.x,bottom.y]
+        try need { XCTAssertTrue(values.allSatisfy({ $0.isFinite && abs($0) < 10_000 }) && window.width >= 0 && window.height >= 0 && frame.width >= 0 && frame.height >= 0) }
+        guard window.width > 0, window.height > 0, frame.width > 16, frame.height > 0 else { return nil }
+        let dx = origin.x - window.minX, dy = origin.y - window.minY
+        let screenWindow = window.offsetBy(dx:dx,dy:dy)
+        let screenSlider = frame.offsetBy(dx:dx,dy:dy)
+        let screenBounds = [screenWindow.minX,screenWindow.minY,screenWindow.maxX,screenWindow.maxY,
+                            screenSlider.minX,screenSlider.minY,screenSlider.maxX,screenSlider.maxY]
+        try need { XCTAssertTrue(screenBounds.allSatisfy({ $0.isFinite && abs($0) < 10_000 })) }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a-b) <= 0.5 }
+        try need {
+            XCTAssertTrue(near(appRight.x,screenWindow.maxX) && near(appRight.y,screenWindow.minY) &&
+                          near(appBottom.x,screenWindow.minX) && near(appBottom.y,screenWindow.maxY) &&
+                          near(left.x,screenSlider.minX) && near(left.y,screenSlider.midY) &&
+                          near(right.x,screenSlider.maxX) && near(right.y,screenSlider.midY) &&
+                          near(top.x,screenSlider.midX) && near(top.y,screenSlider.minY) &&
+                          near(bottom.x,screenSlider.midX) && near(bottom.y,screenSlider.maxY),
+                          "Curtain screen axes disagree with the frame snapshot")
+        }
+        return CurtainGeometry(window:screenWindow,slider:screenSlider,left:left,right:right,leftCoordinate:leftCoordinate)
+    }
+
+    @MainActor private func curtainTurnLandscape(_ app: XCUIApplication) throws {
+        curtainPhase("rotation-before")
+        try foreground(app)
+        curtainPhase("rotation-orientation")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let deadline = Date().addingTimeInterval(6)
+        var frame = app.frame
+        try need { XCTAssertTrue([frame.minX,frame.minY,frame.width,frame.height].allSatisfy({ $0.isFinite && abs($0) < 10_000 }) && frame.width >= 0 && frame.height >= 0) }
+        while frame.width <= frame.height && Date() < deadline {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+            frame = app.frame
+            try need { XCTAssertTrue([frame.minX,frame.minY,frame.width,frame.height].allSatisfy({ $0.isFinite && abs($0) < 10_000 }) && frame.width >= 0 && frame.height >= 0) }
+        }
+        curtainPhase("rotation-orientation",state:"observed",frame:frame)
+        try need { XCTAssertGreaterThan(frame.width,frame.height) }
+        curtainPhase("rotation-after")
+        try foreground(app)
+    }
+
     @MainActor private func curtainGeometry(_ slider: XCUIElement, app: XCUIApplication,
                                              landscape: Bool) throws -> CurtainGeometry {
         let end = ProcessInfo.processInfo.systemUptime + 6
         var previous: CurtainGeometry?
         var lastObserved = "no hittable slider"
+        var reportedOrientation = false
         repeat {
             let window = app.frame
+            try need { XCTAssertTrue([window.minX,window.minY,window.width,window.height].allSatisfy({ $0.isFinite && abs($0) < 10_000 }) && window.width >= 0 && window.height >= 0) }
+            if !reportedOrientation {
+                curtainPhase(curtainPhaseName == "return" ? "return" : "geometry",state:"observed",frame:window)
+                reportedOrientation = true
+            }
             if (landscape ? window.width > window.height : window.height > window.width),
                slider.exists && slider.isEnabled && slider.isHittable {
-                let frame = slider.frame
-                if frame.width > 16 && frame.height > 0 && !frame.isInfinite {
-                    let sample = CurtainGeometry(window:window,slider:frame,
-                        left:slider.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0.5)).screenPoint,
-                        right:slider.coordinate(withNormalizedOffset:CGVector(dx:1,dy:0.5)).screenPoint)
-                    if let previous, sample.agrees(with:previous) { return sample }
+                if let sample = try curtainSnapshot(slider,app:app,window:window) {
+                    if let previous, sample.agrees(with:previous) {
+                        curtainPhase(curtainPhaseName == "return" ? "return" : "geometry",state:"observed",frame:window)
+                        return sample
+                    }
                     previous = sample
-                    lastObserved = "window=\(window) slider=\(frame) left=\(sample.left) right=\(sample.right)"
+                    lastObserved = "window=\(window) slider=\(sample.slider) left=\(sample.left) right=\(sample.right)"
                 } else { previous = nil }
             } else { previous = nil }
             RunLoop.current.run(until:Date().addingTimeInterval(0.05))
@@ -1051,43 +1134,63 @@ final class MijiaUITests: XCTestCase {
             try signIn(app)
             try touch("mijia-device",in:app)
             var sent = 0
+            curtainFirstFailure = false
             for (index, edge) in ["portrait","landscape"].enumerated() {
                 let attempt = index + 1
+                curtainPhaseAttempt = attempt
+                curtainPhaseOrientation = edge
                 var result = -1
                 let slider = app.sliders["示例窗帘位置"].firstMatch
                 curtainEvent("runner-begin",app:app,orientation:edge,attempt:attempt)
                 defer {
+                    if result == -1 && !curtainFirstFailure && !curtainPhaseName.isEmpty {
+                        curtainFirstFailure = true
+                        curtainPhase(curtainPhaseName,state:"failed")
+                    }
                     curtainEvent("runner-final",app:app,orientation:edge,attempt:attempt,
                                  fields:curtainAXFields(slider,wait:result))
                 }
-                if edge == "landscape" { try turnLandscape(app) }
+                if edge == "landscape" { try curtainTurnLandscape(app) }
+                curtainPhase("geometry")
                 let geometry = try curtainGeometry(slider,app:app,landscape:edge == "landscape")
+                curtainPhase("ready")
                 try readyToAct(slider,in:app)
+                curtainPhase("labels")
                 XCTAssertFalse(app.staticTexts["关"].exists)
                 XCTAssertFalse(app.staticTexts["开"].exists)
                 XCTAssertFalse(app.staticTexts["全开"].exists)
+                curtainPhase("capture")
                 saveScreenshot("i1-owner-curtain-"+edge+"-before")
+                curtainPhase("ax")
                 let state = try XCTUnwrap((slider.value as? String)?.split(separator:":"))
                 try need { XCTAssertEqual(state.count,2) }
-                XCTAssertEqual(String(state[0]),String(sent))
+                try need { XCTAssertEqual(String(state[0]),String(sent)) }
                 let thumb = try XCTUnwrap(Int(state[1]))
                 try need { XCTAssertTrue((0...100).contains(thumb)) }
+                curtainPhase("plan")
                 // Rotation and readback can move the thumb before the second gesture.
-                let left = slider.coordinate(withNormalizedOffset:CGVector(dx:0,dy:0.5))
-                let width = geometry.slider.width
-                let origin = left.withOffset(CGVector(dx:8 + (width - 16) * CGFloat(thumb) / 100,dy:0))
+                let currentWindow = app.frame
+                guard let currentGeometry = try curtainSnapshot(slider,app:app,window:currentWindow) else {
+                    try need { XCTFail("Curtain geometry is invalid") }
+                    throw Stop()
+                }
+                try need { XCTAssertTrue(geometry.agrees(with:currentGeometry), "Curtain geometry moved before the drag") }
+                let width = currentGeometry.slider.width
                 let destination = thumb >= 50 ? 25.0 : 70.0
-                let end = left.withOffset(CGVector(dx:8 + (width - 16) * CGFloat(destination) / 100,dy:0))
+                let startOffset = 8 + (width - 16) * CGFloat(thumb) / 100
+                let endOffset = 8 + (width - 16) * CGFloat(destination) / 100
+                let origin = currentGeometry.leftCoordinate.withOffset(CGVector(dx:startOffset,dy:0))
+                let end = currentGeometry.leftCoordinate.withOffset(CGVector(dx:endOffset,dy:0))
                 let startPoint = origin.screenPoint
                 let endPoint = end.screenPoint
-                let currentGeometry = CurtainGeometry(window:app.frame,slider:slider.frame,left:left.screenPoint,
-                    right:slider.coordinate(withNormalizedOffset:CGVector(dx:1,dy:0.5)).screenPoint)
+                let axBefore = curtainAX(slider)
                 let traceText = """
                 orientation=\(edge)
                 window=\(currentGeometry.window) slider=\(currentGeometry.slider)
                 left=\(currentGeometry.left) right=\(currentGeometry.right)
-                start=\(startPoint) end=\(endPoint) axBefore=\(curtainAX(slider))
+                start=\(startPoint) end=\(endPoint) axBefore=\(axBefore)
                 """
+                trace("curtain-drag-\(edge)-ax-before-\(axBefore)")
                 let signals = app.launchEnvironment["SMARTHOME_I1_FIXTURE"] == "1" &&
                     app.launchEnvironment["SMARTHOME_I1_CURTAIN_DRAG_TRACE"] == "1" &&
                     app.launchEnvironment["SMARTHOME_I1_CURTAIN_DRAG_RELAY"] == "1" &&
@@ -1103,22 +1206,37 @@ final class MijiaUITests: XCTestCase {
                     attachment.lifetime = .keepAlways
                     add(attachment)
                 }
+                let recheckWindow = app.frame
+                guard let recheck = try curtainSnapshot(slider,app:app,window:recheckWindow) else {
+                    try need { XCTFail("Curtain geometry is invalid during dispatch check") }
+                    throw Stop()
+                }
+                curtainPhase("ax")
+                let dispatchAX = curtainAX(slider)
+                try need { XCTAssertEqual(dispatchAX,"\(sent)-\(thumb)", "Curtain AX changed before dispatch") }
+                curtainPhase("plan")
+                let dispatchStart = origin.screenPoint
+                let dispatchEnd = end.screenPoint
+                func near(_ a: CGPoint, _ b: CGPoint) -> Bool { abs(a.x-b.x) <= 0.5 && abs(a.y-b.y) <= 0.5 }
                 try need {
-                    XCTAssertTrue(geometry.agrees(with:currentGeometry), "Curtain geometry moved before the drag")
-                    XCTAssertTrue(currentGeometry.window.contains(startPoint) && currentGeometry.window.contains(endPoint) &&
-                        currentGeometry.slider.contains(startPoint) && currentGeometry.slider.contains(endPoint),
+                    XCTAssertTrue(currentGeometry.agrees(with:recheck), "Curtain geometry moved before dispatch")
+                    XCTAssertTrue(near(startPoint,CGPoint(x:currentGeometry.left.x+startOffset,y:currentGeometry.left.y)) &&
+                                  near(endPoint,CGPoint(x:currentGeometry.left.x+endOffset,y:currentGeometry.left.y)) &&
+                                  near(dispatchStart,startPoint) && near(dispatchEnd,endPoint), "Curtain dispatch coordinates moved")
+                    XCTAssertTrue(recheck.window.contains(dispatchStart) && recheck.window.contains(dispatchEnd) &&
+                        recheck.slider.contains(dispatchStart) && recheck.slider.contains(dispatchEnd),
                         "Curtain drag endpoints must lie inside the native slider and window")
                 }
-                let points = [startPoint.x,startPoint.y,endPoint.x,endPoint.y]
-                if points.allSatisfy({ $0.isFinite && abs($0) < 10_000 }) {
-                    let scaled = points.map { Int(($0 * 1_000).rounded()) }
-                    curtainEvent("runner-plan",app:app,orientation:edge,attempt:attempt,
-                        fields:["startX":scaled[0],"startY":scaled[1],"endX":scaled[2],"endY":scaled[3],
-                                "axCount":sent,"axThumb":thumb],basis:"xctest-screen")
-                }
-                trace("curtain-drag-\(edge)-ax-before-\(curtainAX(slider))")
+                let points = [dispatchStart.x,dispatchStart.y,dispatchEnd.x,dispatchEnd.y]
+                try need { XCTAssertTrue(points.allSatisfy({ $0.isFinite && abs($0) < 10_000 && abs(($0 * 1_000).rounded()) < 10_000_000 })) }
+                let scaled = points.map { Int(($0 * 1_000).rounded()) }
+                curtainEvent("runner-plan",app:app,orientation:edge,attempt:attempt,
+                    fields:["startX":scaled[0],"startY":scaled[1],"endX":scaled[2],"endY":scaled[3],
+                            "axCount":sent,"axThumb":thumb],basis:"xctest-screen")
+                curtainPhase("dispatch")
                 try need { origin.press(forDuration:0.1,thenDragTo:end) }
                 sent += 1
+                curtainPhase("wait")
                 let written = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value BEGINSWITH %@", "\(sent):"),object:slider)
                 let waitResult = XCTWaiter.wait(for:[written],timeout:5)
                 result = Int(waitResult.rawValue)
@@ -1126,8 +1244,11 @@ final class MijiaUITests: XCTestCase {
                              fields:curtainAXFields(slider,wait:result))
                 trace("curtain-drag-\(edge)-ax-after-\(curtainAX(slider))-wait-\(waitResult.rawValue)")
                 XCTAssertEqual(waitResult,.completed)
+                curtainPhase("capture")
                 saveScreenshot("i1-owner-curtain-"+edge+"-after")
             }
+            curtainPhaseOrientation = "portrait"
+            curtainPhase("return")
             XCUIDevice.shared.orientation = .portrait
             let returned = app.sliders["示例窗帘位置"].firstMatch
             _ = try curtainGeometry(returned, app:app, landscape:false)
