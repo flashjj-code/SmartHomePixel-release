@@ -118,7 +118,8 @@ try:
                         raise ValueError("curtain summary is not sanitized")
                 target_folder = staging / folder_name
                 target_folder.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target_folder / name)
+                from curtain_diag import scrub_coordinates
+                (target_folder / name).write_text("\n".join(json.dumps(scrub_coordinates(row), separators=(",", ":")) for row in rows) + "\n", encoding="utf-8")
                 copied.append(f"{folder_name}/{name}")
                 continue
             if not re.fullmatch(r"[A-Za-z0-9_.-]+\.png", name):

@@ -374,6 +374,14 @@ def public_summary(app, runner, output, success=False):
     return errors, summaries
 
 
+def scrub_coordinates(row):
+    result = dict(row)
+    if isinstance(result.get("plan"), dict):
+        result["plan"] = {k: v for k, v in result["plan"].items() if k not in {"startX", "startY", "endX", "endY"}}
+    result["touchTrace"] = [{k: v for k, v in item.items() if k not in {"x", "y"}} for item in result["touchTrace"]]
+    return result
+
+
 def run(app_path, runner_path, output, success=False):
     return public_summary(load(app_path, "app"), load(runner_path, "runner"), output, success)
 
@@ -384,7 +392,7 @@ if __name__ == "__main__":
     errors, summaries = run(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), len(sys.argv) == 6)
     print("I1_CURTAIN_VALIDATION " + json.dumps({"status": "invalid" if errors else "valid", "errors": sorted(set(errors))}, separators=(",", ":")))
     for row in summaries:
-        print("I1_CURTAIN_SUMMARY " + json.dumps(row, separators=(",", ":")))
+        print("I1_CURTAIN_SUMMARY " + json.dumps(scrub_coordinates(row), separators=(",", ":")))
     if errors:
         print("curtain diagnostic unavailable: " + ",".join(sorted(set(errors))), file=sys.stderr)
         raise SystemExit(1)
